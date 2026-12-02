@@ -1,18 +1,24 @@
+# Rust
+/target
+
+# Node and Vite
 /node_modules
+/.vite
+
+# Vite build output and dev server hot file
 /public/build
 /public/hot
-/public/storage
-/storage/*.key
-/vendor
+
+# Vite SSR bundle
+/bootstrap/ssr
+
+# Local environment
 .env
+/.cargo/config.local.toml
 .env.backup
 .env.production
-.phpunit.result.cache
-Homestead.json
-Homestead.yaml
-auth.json
-npm-debug.log
-yarn-error.log
+
+# Editors
 /.fleet
 /.idea
 /.vscode
