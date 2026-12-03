@@ -1,3 +1,11 @@
+mod daily_price;
+mod holding;
+mod order;
+mod stock;
 mod user;
 
+pub use daily_price::{DailyPrice, DailyPriceFactory};
+pub use holding::{Holding, HoldingFactory};
+pub use order::{Charges, Order, OrderFactory, OrderPolicy, OrderStatus, Side};
+pub use stock::{Stock, StockFactory, StockKind};
 pub use user::{User, UserFactory};

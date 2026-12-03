@@ -1,5 +1,7 @@
 import '@inertiajs/core';
 
+import type { OrderPreview } from './models';
+
 export interface User {
     id: number;
     name: string;
@@ -12,6 +14,10 @@ declare module '@inertiajs/core' {
             name: string;
             status: string | null;
             auth: { user: User | null };
+        };
+        flashDataType: {
+            toast?: string;
+            preview?: OrderPreview;
         };
     }
 }
