@@ -1,6 +1,10 @@
+use app::actions::prices;
 use app::models::{DailyPrice, Stock, StockKind};
 use laravel::http::client;
+use laravel::model::create;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::date;
 
 const TSMC: &str =
     r#""1151202","2330","台積電","30189343","69851855069","2340.00","2350.00","2280.00","2310.00","-30.0000","83523""#;
@@ -91,6 +95,81 @@ async fn an_unreadable_price_file_changes_nothing(app: Application) {
     }
 
     app.assert_database_count("stocks", 0).await;
+}
+
+/// A time in Taipei in the week of Monday 2026-12-07.
+fn taipei(day: i8, hour: i8, minute: i8) -> laravel::Result<Timestamp> {
+    Ok(date(2026, 12, day)
+        .at(hour, minute, 0, 0)
+        .in_tz("Asia/Taipei")?
+        .timestamp())
+}
+
+async fn store_prices_for(day: i8) -> laravel::Result<()> {
+    create!(DailyPrice::factory() { date: date(2026, 12, day) }).await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_import_is_due_once_the_days_file_should_be_out(app: Application) -> laravel::Result<()> {
+    store_prices_for(4).await?;
+
+    app.travel_to(taipei(7, 15, 59)?);
+    assert!(!prices::are_due().await?);
+
+    app.travel_to(taipei(7, 16, 0)?);
+    assert!(prices::are_due().await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_started_after_a_missed_day_imports_at_once(app: Application) -> laravel::Result<()> {
+    store_prices_for(3).await?;
+    app.travel_to(taipei(7, 9, 0)?);
+
+    assert!(prices::are_due().await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_empty_database_imports_at_once(app: Application) -> laravel::Result<()> {
+    app.travel_to(taipei(7, 9, 0)?);
+
+    assert!(prices::are_due().await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn weekends_bring_no_new_file(app: Application) -> laravel::Result<()> {
+    store_prices_for(4).await?;
+
+    for (day, hour) in [(5, 20), (6, 20), (7, 12)] {
+        app.travel_to(taipei(day, hour, 0)?);
+
+        assert!(!prices::are_due().await?, "2026-12-{day:02} {hour}:00");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn tries_are_an_hour_apart_while_the_file_is_late(app: Application) -> laravel::Result<()> {
+    store_prices_for(4).await?;
+
+    app.travel_to(taipei(7, 16, 0)?);
+    assert!(prices::are_due().await?);
+
+    app.travel_to(taipei(7, 16, 59)?);
+    assert!(!prices::are_due().await?);
+
+    app.travel_to(taipei(7, 17, 0)?);
+    assert!(prices::are_due().await?);
+
+    Ok(())
 }
 
 #[test]

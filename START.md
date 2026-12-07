@@ -33,7 +33,7 @@ macOS 用 Homebrew 安裝的話是 `brew services start mysql`，Linux 通常是
 npm run dev
 ```
 
-這會同時啟動伺服器、queue worker 和 Vite。第一次要編譯幾分鐘，看到這行就好了：
+這會同時啟動伺服器、queue worker、排程和 Vite。第一次要編譯幾分鐘，看到這行就好了：
 
 ```text
 [server] Server running at `http://127.0.0.1:8000`. Press Ctrl+C to stop.
@@ -45,9 +45,11 @@ npm run dev
 
 `npm run dev` 開著的時候，改程式或 `.env` 都會自動重建，重新整理頁面就好。
 
+排程每分鐘檢查一次股價。股票清單如果還停在之前的日期，網站開著一分鐘內就會匯入證交所最新的收盤資料，視窗裡會出現 `[schedule]` 開頭的 `prices:import` 這行。平日 16:00 以後才有當天的資料，所以盤中清單顯示的是前一個交易日。
+
 ## 3. 用完關掉
 
-1. 在執行 `npm run dev` 的視窗按 Ctrl + C，伺服器、queue worker 和 Vite 會一起停。
+1. 在執行 `npm run dev` 的視窗按 Ctrl + C，伺服器、queue worker、排程和 Vite 會一起停。
 2. 在系統管理員的命令提示字元輸入：
 
    ```bat
