@@ -11,10 +11,13 @@ export interface DailyPrice {
     volume: number;
 }
 
+export type StockKind = 'common' | 'etf';
+
 export interface Stock {
     id: number;
     code: string;
     name: string;
+    kind: StockKind;
 }
 
 /** A price in the order book and the shares waiting at it. */

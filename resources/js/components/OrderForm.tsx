@@ -2,7 +2,7 @@ import { Form, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { formatPrice, formatWhole } from '../format';
-import type { OrderPreview, Stock } from '../types/models';
+import type { OrderPreview, Side, Stock, StockKind } from '../types/models';
 import SubmitButton from './SubmitButton';
 import TextField from './TextField';
 
@@ -16,6 +16,9 @@ interface Props {
 
 export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
     const [preview, setPreview] = useState<OrderPreview>();
+    const [side, setSide] = useState<Side>('buy');
+    const [price, setPrice] = useState(lastPrice ?? '');
+    const [quantity, setQuantity] = useState('1000');
 
     return (
         <section className="flex flex-col gap-4 rounded-lg border border-zinc-200 bg-white p-6">
@@ -35,11 +38,23 @@ export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
                         <fieldset className="flex gap-6 text-sm">
                             <legend className="sr-only">買進或賣出</legend>
                             <label className="flex items-center gap-2">
-                                <input type="radio" name="side" value="buy" defaultChecked />
+                                <input
+                                    type="radio"
+                                    name="side"
+                                    value="buy"
+                                    checked={side === 'buy'}
+                                    onChange={() => setSide('buy')}
+                                />
                                 買進
                             </label>
                             <label className="flex items-center gap-2">
-                                <input type="radio" name="side" value="sell" />
+                                <input
+                                    type="radio"
+                                    name="side"
+                                    value="sell"
+                                    checked={side === 'sell'}
+                                    onChange={() => setSide('sell')}
+                                />
                                 賣出
                             </label>
                         </fieldset>
@@ -48,7 +63,8 @@ export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
                             name="price"
                             inputMode="decimal"
                             autoComplete="off"
-                            defaultValue={lastPrice}
+                            value={price}
+                            onChange={(event) => setPrice(event.target.value)}
                             required
                             error={errors.price}
                         />
@@ -57,10 +73,12 @@ export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
                             name="quantity"
                             inputMode="numeric"
                             autoComplete="off"
-                            defaultValue="1000"
+                            value={quantity}
+                            onChange={(event) => setQuantity(event.target.value)}
                             required
                             error={errors.quantity}
                         />
+                        <Estimate side={side} charges={estimate(stock.kind, side, price, quantity)} />
                         <p className="text-sm text-zinc-600">
                             可用現金 {formatWhole(cash)} 元，可賣 {formatWhole(sellable)} 股
                         </p>
@@ -70,6 +88,59 @@ export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
             </Form>
             {preview && <OrderConfirmation stock={stock} preview={preview} onEdit={() => setPreview(undefined)} />}
         </section>
+    );
+}
+
+interface Charges {
+    amount: number;
+    fee: number;
+    tax: number;
+}
+
+/**
+ * Works out the charges as `Charges::new` in src/models/order.rs does, so the estimate matches the confirmation, or
+ * nothing while the form doesn't hold a price and a quantity.
+ */
+function estimate(kind: StockKind, side: Side, price: string, quantity: string): Charges | undefined {
+    const digits = /^(\d+)(?:\.(\d{1,2}))?$/.exec(price.trim());
+    const shares = /^\d+$/.test(quantity.trim()) ? Number(quantity) : 0;
+
+    if (!digits || shares === 0) {
+        return undefined;
+    }
+
+    // Counting in hundredths of a dollar keeps the sums exact.
+    const hundredths = Number(digits[1]) * 100 + Number((digits[2] ?? '').padEnd(2, '0'));
+    const amount = Math.floor((hundredths * shares) / 100);
+
+    return {
+        amount,
+        fee: Math.max(Math.floor((amount * 1425) / 1_000_000), shares < 1000 ? 1 : 20),
+        tax: side === 'sell' ? Math.floor((amount * (kind === 'etf' ? 1 : 3)) / 1000) : 0,
+    };
+}
+
+function Estimate({ side, charges }: { side: Side; charges?: Charges }) {
+    const isBuy = side === 'buy';
+
+    return (
+        <div className="flex flex-col gap-1 rounded-md bg-zinc-50 px-3 py-2 text-sm">
+            <div className="flex items-baseline justify-between gap-4">
+                <span className="text-zinc-600">預估金額</span>
+                <span className="font-semibold tabular-nums">
+                    {charges
+                        ? `${formatWhole(isBuy ? charges.amount + charges.fee : charges.amount - charges.fee - charges.tax)} 元`
+                        : '—'}
+                </span>
+            </div>
+            {charges && (
+                <p className="text-xs text-zinc-600">
+                    {isBuy
+                        ? `含手續費 ${formatWhole(charges.fee)} 元`
+                        : `已扣手續費 ${formatWhole(charges.fee)} 元、證交稅 ${formatWhole(charges.tax)} 元`}
+                </p>
+            )}
+        </div>
     );
 }
 
