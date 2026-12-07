@@ -16,6 +16,8 @@ pub fn configure() -> ApplicationBuilder {
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
             ("FEATURE_STORE", "memory"),
+            // Live quotes stay off unless a test turns them on, so `.env`'s key never reaches 富果.
+            ("FUGLE_API_KEY", ""),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
             ("OTEL_SDK_DISABLED", "true"),

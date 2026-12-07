@@ -1,11 +1,16 @@
+use std::collections::BTreeMap;
+use std::slice;
+
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
 use laravel::time::civil::Date;
 
+use crate::actions::quotes::{self, Candle, Quote};
 use crate::models::{Charges, DailyPrice, Holding, Order, OrderStatus, Side, Stock, User};
 
-/// Cancels an order unless its session has opened, and returns whether it did.
+/// Cancels an order while its session still takes orders, as [`Order::next_trade_date`] decides, and returns whether
+/// it did. With live quotes, follow the order first, so that trades it has already made aren't undone.
 pub async fn cancel(order: &Order) -> laravel::Result<bool> {
     db::transaction(async |_| {
         let user = User::lock(order.user_id).await?;
@@ -56,16 +61,164 @@ async fn settle_one(order: &Order, date: Date) -> laravel::Result<()> {
         };
 
         let day = DailyPrice::first_where(DailyPrice::stock_id.eq(order.stock_id) & DailyPrice::date.eq(date)).await?;
+        let placed_during_session = order.placed_during(date)?;
 
-        match day.and_then(|day| order.fill_price(&day)) {
-            Some(price) => fill(user, order, price, date).await,
+        let price = day.and_then(|day| {
+            if placed_during_session {
+                order.closing_fill_price(&day)
+            } else {
+                order.fill_price(&day)
+            }
+        });
+
+        match price {
+            Some(price) => fill(user, order, price, date).await.map(drop),
             None => close(user, order, OrderStatus::Expired, Some(date)).await,
         }
     })
     .await
 }
 
-async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) -> laravel::Result<()> {
+/// Fills or expires `user`'s waiting orders whose sessions have opened, with each session's live trades so far, and
+/// returns how many it settled. A stock whose trades can't be fetched leaves its orders waiting.
+pub async fn follow(user: &User) -> laravel::Result<usize> {
+    if !quotes::enabled() {
+        return Ok(0);
+    }
+
+    let mut opened = Vec::new();
+
+    for order in user.orders().filter(Order::pending()).order_by(Order::id).get().await? {
+        if order.session_has_opened()? {
+            opened.push(order);
+        }
+    }
+
+    follow_all(opened).await
+}
+
+/// Fills or expires the waiting orders for `date`'s session with its live trades, and returns how many it settled.
+/// The closing prices settle the rest.
+pub async fn follow_session(date: Date) -> laravel::Result<usize> {
+    if !quotes::enabled() {
+        return Ok(0);
+    }
+
+    let orders = Order::query()
+        .filter(Order::pending() & Order::trade_date.eq(date))
+        .order_by(Order::id)
+        .get()
+        .await?;
+
+    follow_all(orders).await
+}
+
+/// Settles `order` with its session's live trades so far, if it's waiting and the session has opened. Returns `false`
+/// when the trades couldn't be fetched, so whether the order has filled isn't known.
+pub async fn follow_one(order: &Order) -> laravel::Result<bool> {
+    if !quotes::enabled() || order.status != OrderStatus::Pending || !order.session_has_opened()? {
+        return Ok(true);
+    }
+
+    let followed = follow_market(order.stock_id, order.is_odd_lot(), slice::from_ref(order)).await?;
+
+    Ok(followed.is_some())
+}
+
+async fn follow_all(orders: Vec<Order>) -> laravel::Result<usize> {
+    let mut markets: BTreeMap<(i64, bool), Vec<Order>> = BTreeMap::new();
+
+    for order in orders {
+        markets
+            .entry((order.stock_id, order.is_odd_lot()))
+            .or_default()
+            .push(order);
+    }
+
+    let mut settled = 0;
+
+    for ((stock_id, odd_lot), orders) in markets {
+        settled += follow_market(stock_id, odd_lot, &orders).await?.unwrap_or(0);
+    }
+
+    Ok(settled)
+}
+
+/// Settles `orders`, all for one stock in the board or odd-lot market, with its latest session's trades. Returns how
+/// many it settled, or `None` when the trades couldn't be fetched.
+async fn follow_market(stock_id: i64, odd_lot: bool, orders: &[Order]) -> laravel::Result<Option<usize>> {
+    let stock = Stock::find_or_fail(stock_id).await?;
+
+    let trades = live_trades(&stock.code, odd_lot, orders)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, code = stock.code, "Live trades couldn't be fetched"));
+
+    let Ok((quote, candles)) = trades else {
+        return Ok(None);
+    };
+
+    let mut settled = 0;
+
+    for order in orders {
+        if settle_live(order, &quote, &candles).await? {
+            settled += 1;
+        }
+    }
+
+    Ok(Some(settled))
+}
+
+/// Fetches a stock's quote, and then its candles if the session has reached any of `orders`' prices. The candles come
+/// second so that a quote saying the session has closed never arrives with the closing auction's candle missing.
+async fn live_trades(code: &str, odd_lot: bool, orders: &[Order]) -> laravel::Result<(Quote, Vec<Candle>)> {
+    let quote = quotes::quote(code, odd_lot).await?;
+
+    let reached = orders
+        .iter()
+        .any(|order| order.trade_date == quote.date && order.is_reached_by(&quote));
+
+    let candles = if reached {
+        quotes::candles(code, odd_lot, quote.date).await?
+    } else {
+        Vec::new()
+    };
+
+    Ok((quote, candles))
+}
+
+/// Fills `order` if the session's trades since it was placed reached its limit, or expires it once the session has
+/// closed without that. Another session's trades leave it alone. Returns whether it settled the order.
+async fn settle_live(order: &Order, quote: &Quote, candles: &[Candle]) -> laravel::Result<bool> {
+    if order.trade_date != quote.date {
+        return Ok(false);
+    }
+
+    db::transaction(async |_| {
+        let user = User::lock(order.user_id).await?;
+
+        let order = Order::query()
+            .filter(Order::id.eq(order.id) & Order::pending())
+            .first()
+            .await?;
+
+        let Some(order) = order else {
+            return Ok(false);
+        };
+
+        match order.intraday_fill_price(quote, candles) {
+            Some(price) => fill(user, order, price, quote.date).await.map(|_| true),
+            None if quote.is_close => close(user, order, OrderStatus::Expired, Some(quote.date))
+                .await
+                .map(|_| true),
+            None => Ok(false),
+        }
+    })
+    .await
+}
+
+/// Fills `order` at `price` as `date`'s trade, and returns it filled. Call it in a transaction that holds the user's
+/// lock.
+pub async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) -> laravel::Result<Order> {
     let stock = Stock::find_or_fail(order.stock_id).await?;
     let charges = Charges::new(order.side, stock.kind, &price, order.quantity);
     let held = Holding::user_id.eq(user.id) & Holding::stock_id.eq(stock.id);
@@ -111,7 +264,7 @@ async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) -> l
     })
     .await?;
 
-    Ok(())
+    Ok(order)
 }
 
 /// Ends an order that didn't fill and gives back the cash it held.

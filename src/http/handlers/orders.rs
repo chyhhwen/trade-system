@@ -7,7 +7,8 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions;
-use crate::models::{Charges, Order, OrderPolicy, Side, Stock, User};
+use crate::actions::quotes::Quote;
+use crate::models::{Charges, Order, OrderPolicy, OrderStatus, Side, Stock, User};
 
 #[laravel::input(fills = Order)]
 #[validate(authenticated)]
@@ -63,6 +64,8 @@ impl NewOrder {
 }
 
 pub async fn index(user: Authenticated<User>) -> laravel::Result<Page> {
+    actions::orders::follow(&user).await?;
+
     let orders = user
         .orders()
         .with(Order::stock)
@@ -77,6 +80,8 @@ pub async fn index(user: Authenticated<User>) -> laravel::Result<Page> {
 }
 
 pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> laravel::Result<Redirect> {
+    let quote = live_quote(&form).await?;
+
     let order = db::transaction(async |_| {
         let mut user = User::lock(user.id).await?;
         let charges = form.check(&user).await?;
@@ -88,26 +93,67 @@ pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> l
 
         update!(user { cash -= reserved }).await?;
 
-        create!(Order {
+        let order = create!(Order {
             user: &user,
             reserved,
             trade_date: Order::next_trade_date()?,
             ..form.clone()
         })
-        .await
+        .await?;
+
+        let trade = quote
+            .as_ref()
+            .and_then(|quote| Some((order.fill_price_now(quote)?, quote.date)));
+
+        match trade {
+            Some((price, date)) => actions::orders::fill(user, order, price, date).await,
+            None => Ok(order),
+        }
     })
     .await?;
 
-    inertia::flash("toast", format!("委託已送出，{} 開盤後生效。", order.trade_date))?;
+    let toast = match &order.filled_price {
+        Some(price) => format!("已成交，成交價 {} 元。", price.with_scale(2)),
+        None if actions::quotes::enabled() && order.session_has_opened()? => {
+            "委託已送出，價格到了就會成交。".to_owned()
+        }
+        None => format!("委託已送出，{} 開盤後生效。", order.trade_date),
+    };
+
+    inertia::flash("toast", toast)?;
 
     Ok(redirect!(index))
+}
+
+/// The quote a new order meets at once while board lots match as they come. Without one, the order waits for the
+/// trades after it, as odd lots always do: their market matches once a minute.
+async fn live_quote(form: &NewOrder) -> laravel::Result<Option<Quote>> {
+    if !actions::quotes::enabled() || form.quantity < 1_000 || !Order::market_is_matching()? {
+        return Ok(None);
+    }
+
+    let stock = Stock::find_or_fail(form.stock_id).await?;
+    let today = laravel::now().in_tz("Asia/Taipei")?.date();
+
+    match actions::quotes::quote(&stock.code, false).await {
+        Ok(quote) if quote.date == today && !quote.is_close => Ok(Some(quote)),
+        Ok(_) => Ok(None),
+        Err(error) => {
+            tracing::warn!(%error, code = stock.code, "The live quote couldn't be fetched");
+            Ok(None)
+        }
+    }
 }
 
 pub async fn destroy(user: Authenticated<User>, order: Order) -> laravel::Result<Redirect> {
     user.authorize(OrderPolicy::delete, &order).await?;
 
-    let toast = if actions::orders::cancel(&order).await? {
+    let toast = if !actions::orders::follow_one(&order).await? {
+        "現在查不到即時行情，不知道這筆委託成交了沒有，請稍後再取消。"
+    } else if actions::orders::cancel(&order).await? {
         "委託已取消。"
+    } else if Order::find_or_fail(order.id).await?.status == OrderStatus::Filled {
+        "這筆委託已經成交了。"
     } else {
         "這筆委託已經不能取消了。"
     };

@@ -17,6 +17,30 @@ export interface Stock {
     name: string;
 }
 
+/** A price in the order book and the shares waiting at it. */
+export interface Level {
+    price: string;
+    size: number;
+}
+
+/** A stock's latest session so far. Its prices are missing until it trades. */
+export interface Quote {
+    date: string;
+    reference_price: string | null;
+    open_price: string | null;
+    high_price: string | null;
+    low_price: string | null;
+    last_price: string | null;
+    change: string | null;
+    change_percent: string | null;
+    bids: Level[];
+    asks: Level[];
+    /** Shares traded so far. */
+    total: { trade_volume: number } | null;
+    is_close: boolean;
+    last_updated: string | null;
+}
+
 export interface QuotedStock extends Stock {
     latest_price: DailyPrice | null;
 }

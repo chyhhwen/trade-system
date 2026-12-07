@@ -3,6 +3,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::actions::quotes::{self, Quote};
 use crate::models::{DailyPrice, Stock, User};
 
 pub mod watch;
@@ -50,6 +51,8 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
 
     head::merge(Head::new().title(format!("{} {}", stock.code, stock.name)));
 
+    let code = stock.code.clone();
+
     Ok(inertia::render(
         "stocks/Show",
         props! {
@@ -57,7 +60,20 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
             watched,
             cash => user.cash,
             sellable => user.sellable(&stock).await?,
+            quote => inertia::lazy(async move || live_quote(&code).await),
             stock,
         },
     ))
+}
+
+/// The board market's live quote, or `None` when live quotes are off or can't be fetched.
+async fn live_quote(code: &str) -> Option<Quote> {
+    if !quotes::enabled() {
+        return None;
+    }
+
+    quotes::quote(code, false)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, code, "The live quote couldn't be fetched"))
+        .ok()
 }

@@ -2,6 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
+use crate::actions::quotes;
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -16,6 +17,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             auth => json!({
                 "user": user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             }),
+            live => quotes::enabled(),
         })
     }
 

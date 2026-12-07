@@ -6,7 +6,7 @@ use crate::actions::{orders, prices};
 #[command("prices:import")]
 async fn import_prices(console: &mut Console) -> laravel::Result<()> {
     let date = prices::import().await?;
-    let settled = orders::settle(date).await?;
+    let settled = orders::follow_session(date).await? + orders::settle(date).await?;
 
     console.success(format!("已匯入 {date} 的股價，結算了 {settled} 筆委託"));
 

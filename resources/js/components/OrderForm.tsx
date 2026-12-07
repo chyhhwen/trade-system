@@ -1,4 +1,4 @@
-import { Form } from '@inertiajs/react';
+import { Form, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 import { formatPrice, formatWhole } from '../format';
@@ -8,12 +8,13 @@ import TextField from './TextField';
 
 interface Props {
     stock: Stock;
-    lastClose?: string;
+    /** The live price, or else the last close. */
+    lastPrice?: string;
     cash: number;
     sellable: number;
 }
 
-export default function OrderForm({ stock, lastClose, cash, sellable }: Props) {
+export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
     const [preview, setPreview] = useState<OrderPreview>();
 
     return (
@@ -47,7 +48,7 @@ export default function OrderForm({ stock, lastClose, cash, sellable }: Props) {
                             name="price"
                             inputMode="decimal"
                             autoComplete="off"
-                            defaultValue={lastClose}
+                            defaultValue={lastPrice}
                             required
                             error={errors.price}
                         />
@@ -79,6 +80,7 @@ interface ConfirmationProps {
 }
 
 function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
+    const { live } = usePage().props;
     const { amount, fee, tax } = preview;
     const isBuy = preview.side === 'buy';
 
@@ -111,7 +113,9 @@ function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
                         ))}
                     </dl>
                     <p className="text-sm text-zinc-600">
-                        收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。
+                        {live
+                            ? '盤中照即時行情撮合：價格對得上就馬上成交，不然先掛著，等成交價碰到限價再成交。零股每分鐘撮合一次，要等下一次。收盤還沒成交就失效，不會留到隔天。'
+                            : '收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'}
                     </p>
                     {Object.values(errors).map((message) => (
                         <p key={message} role="alert" className="text-sm text-red-600">

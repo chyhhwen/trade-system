@@ -68,6 +68,7 @@ export default function AppLayout({ title, children }: Props) {
                         https://data.gov.tw/license
                     </a>
                 </p>
+                {props.live && <p>即時行情：富果行情 API，只限申請金鑰的人自己使用，不提供給其他人。</p>}
             </footer>
         </div>
     );

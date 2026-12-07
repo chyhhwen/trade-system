@@ -2,6 +2,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::actions;
 use crate::models::{Holding, Order, Stock, User};
 
 #[derive(Serialize)]
@@ -12,7 +13,11 @@ struct Position {
 }
 
 #[laravel::auth::page(home)]
-pub async fn show(user: Authenticated<User>) -> laravel::Result<Page> {
+pub async fn show(Authenticated(mut user): Authenticated<User>) -> laravel::Result<Page> {
+    if actions::orders::follow(&user).await? > 0 {
+        user.refresh().await?;
+    }
+
     let holdings: Vec<Position> = user
         .holdings()
         .with(Holding::stock.with(Stock::latest_price))

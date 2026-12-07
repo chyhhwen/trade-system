@@ -1,9 +1,12 @@
+import { usePage, usePoll } from '@inertiajs/react';
+
 import Change from '../../components/Change';
+import LiveQuote from '../../components/LiveQuote';
 import OrderForm from '../../components/OrderForm';
 import WatchButton from '../../components/WatchButton';
 import { formatPrice, formatWhole } from '../../format';
 import AppLayout from '../../layouts/AppLayout';
-import type { DailyPrice, Stock } from '../../types/models';
+import type { DailyPrice, Quote, Stock } from '../../types/models';
 
 interface Props {
     stock: Stock;
@@ -11,9 +14,30 @@ interface Props {
     watched: boolean;
     cash: number;
     sellable: number;
+    quote: Quote | null;
 }
 
-export default function Show({ stock, prices, watched, cash, sellable }: Props) {
+const taipei = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Taipei',
+    weekday: 'short',
+    hour: 'numeric',
+    minute: 'numeric',
+    hourCycle: 'h23',
+});
+
+/** Whether the market may be trading, until just after the 13:30 close. Holidays aren't known here. */
+function marketMayBeOpen() {
+    const now = Object.fromEntries(taipei.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    const minutes = Number(now.hour) * 60 + Number(now.minute);
+
+    return now.weekday !== 'Sat' && now.weekday !== 'Sun' && minutes >= 9 * 60 && minutes <= 13 * 60 + 31;
+}
+
+export default function Show({ stock, prices, watched, cash, sellable, quote }: Props) {
+    const { live } = usePage().props;
+
+    usePoll(5000, { only: ['quote'], onBefore: marketMayBeOpen }, { autoStart: live });
+
     return (
         <AppLayout
             title={
@@ -25,6 +49,7 @@ export default function Show({ stock, prices, watched, cash, sellable }: Props) 
         >
             <div className="grid items-start gap-6 lg:grid-cols-[1fr_20rem]">
                 <section className="flex min-w-0 flex-col gap-4">
+                    {quote && <LiveQuote quote={quote} />}
                     <h2 className="font-semibold">最近的股價</h2>
                     {prices.length === 0 ? (
                         <p className="text-sm text-zinc-600">還沒有成交價。</p>
@@ -63,7 +88,12 @@ export default function Show({ stock, prices, watched, cash, sellable }: Props) 
                         </div>
                     )}
                 </section>
-                <OrderForm stock={stock} lastClose={prices[0]?.close} cash={cash} sellable={sellable} />
+                <OrderForm
+                    stock={stock}
+                    lastPrice={quote?.last_price ?? prices[0]?.close}
+                    cash={cash}
+                    sellable={sellable}
+                />
             </div>
         </AppLayout>
     );

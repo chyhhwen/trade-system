@@ -14,6 +14,8 @@ declare module '@inertiajs/core' {
             name: string;
             status: string | null;
             auth: { user: User | null };
+            /** Whether orders match against live quotes during the session, rather than the day's prices after it. */
+            live: boolean;
         };
         flashDataType: {
             toast?: string;
