@@ -6,7 +6,7 @@ import GuestLayout from '../../layouts/GuestLayout';
 
 export default function Login() {
     return (
-        <GuestLayout title="登入">
+        <GuestLayout title="登入" subtitle="繼續你的模擬交易。">
             <Form action="/login" method="post" resetOnError={['password']} className="flex flex-col gap-4">
                 {({ errors, processing }) => (
                     <>
@@ -26,17 +26,17 @@ export default function Login() {
                             required
                             error={errors.password}
                         />
-                        <label className="flex items-center gap-2 text-sm text-zinc-700">
-                            <input type="checkbox" name="remember" />
+                        <label className="flex cursor-pointer items-center gap-2.5 py-1 text-[0.9375rem]">
+                            <input type="checkbox" name="remember" className="size-4 accent-accent-fill" />
                             保持登入
                         </label>
                         <SubmitButton processing={processing}>登入</SubmitButton>
                     </>
                 )}
             </Form>
-            <p className="text-sm text-zinc-600">
+            <p className="text-center text-[0.9375rem] text-secondary">
                 還沒有帳號？
-                <Link href="/register" className="font-medium text-zinc-900 underline underline-offset-4">
+                <Link href="/register" className="font-medium text-accent underline-offset-4 hover:underline">
                     註冊
                 </Link>
             </p>

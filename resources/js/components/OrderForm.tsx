@@ -1,94 +1,226 @@
 import { Form, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { formatPrice, formatWhole } from '../format';
+import { fieldPrice, formatPrice, formatWhole } from '../format';
 import type { OrderPreview, Side, Stock, StockKind } from '../types/models';
+import { buttonClass } from '../ui';
+import { MinusIcon, PlusIcon } from './icons';
+import SegmentedControl from './SegmentedControl';
 import SubmitButton from './SubmitButton';
 import TextField from './TextField';
 
 interface Props {
     stock: Stock;
-    /** The live price, or else the last close. */
-    lastPrice?: string;
+    /** The limit as typed, which the order book can also fill in. */
+    price: string;
+    onPriceChange: (price: string) => void;
     cash: number;
     sellable: number;
 }
 
-export default function OrderForm({ stock, lastPrice, cash, sellable }: Props) {
+const sides = [
+    { value: 'buy', label: '買進', tone: 'buy' },
+    { value: 'sell', label: '賣出', tone: 'sell' },
+] as const;
+
+const LOT = 1000;
+const MAX_SHARES = 499_000;
+
+export default function OrderForm({ stock, price, onPriceChange, cash, sellable }: Props) {
     const [preview, setPreview] = useState<OrderPreview>();
+    const [returned, setReturned] = useState(false);
     const [side, setSide] = useState<Side>('buy');
-    const [price, setPrice] = useState(lastPrice ?? '');
-    const [quantity, setQuantity] = useState('1000');
+    const [quantity, setQuantity] = useState(String(LOT));
+    const editor = useRef<HTMLDivElement>(null);
+
+    // Coming back from the confirmation puts focus where it left.
+    useEffect(() => {
+        if (returned && !preview) {
+            editor.current?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+        }
+    }, [returned, preview]);
+
+    const shares = /^\d+$/.test(quantity.trim()) ? Number(quantity) : null;
+    const charges = estimate(stock.kind, side, price, quantity);
+    // The server says the same when the order is checked, but it helps to see it before.
+    const short =
+        side === 'buy' ? charges !== undefined && charges.amount + charges.fee > cash : (shares ?? 0) > sellable;
+    const lots =
+        shares === null || shares === 0
+            ? null
+            : shares < LOT
+              ? '零股'
+              : shares % LOT === 0
+                ? `${formatWhole(shares / LOT)} 張`
+                : '超過 1,000 股時要是 1,000 的倍數';
 
     return (
-        <section className="flex flex-col gap-4 rounded-lg border border-zinc-200 bg-white p-6">
-            <h2 className="font-semibold">{preview ? '確認委託' : '下單'}</h2>
+        <section className="card flex flex-col p-5 sm:p-6">
             {/* Hidden rather than removed, so going back keeps what was typed. */}
-            <Form
-                action="/order-previews"
-                method="post"
-                options={{ preserveScroll: true }}
-                onSuccess={({ flash }) => setPreview(flash.preview)}
-                hidden={preview !== undefined}
-                className="flex flex-col gap-4"
-            >
-                {({ errors, processing }) => (
-                    <>
-                        <input type="hidden" name="stock_id" value={stock.id} />
-                        <fieldset className="flex gap-6 text-sm">
-                            <legend className="sr-only">買進或賣出</legend>
-                            <label className="flex items-center gap-2">
-                                <input
-                                    type="radio"
-                                    name="side"
-                                    value="buy"
-                                    checked={side === 'buy'}
-                                    onChange={() => setSide('buy')}
-                                />
-                                買進
-                            </label>
-                            <label className="flex items-center gap-2">
-                                <input
-                                    type="radio"
-                                    name="side"
-                                    value="sell"
-                                    checked={side === 'sell'}
-                                    onChange={() => setSide('sell')}
-                                />
-                                賣出
-                            </label>
-                        </fieldset>
-                        <TextField
-                            label="限價（元）"
-                            name="price"
-                            inputMode="decimal"
-                            autoComplete="off"
-                            value={price}
-                            onChange={(event) => setPrice(event.target.value)}
-                            required
-                            error={errors.price}
-                        />
-                        <TextField
-                            label="股數（1 張 = 1,000 股）"
-                            name="quantity"
-                            inputMode="numeric"
-                            autoComplete="off"
-                            value={quantity}
-                            onChange={(event) => setQuantity(event.target.value)}
-                            required
-                            error={errors.quantity}
-                        />
-                        <Estimate side={side} charges={estimate(stock.kind, side, price, quantity)} />
-                        <p className="text-sm text-zinc-600">
-                            可用現金 {formatWhole(cash)} 元，可賣 {formatWhole(sellable)} 股
-                        </p>
-                        <SubmitButton processing={processing}>下一步：確認</SubmitButton>
-                    </>
-                )}
-            </Form>
-            {preview && <OrderConfirmation stock={stock} preview={preview} onEdit={() => setPreview(undefined)} />}
+            <div ref={editor} hidden={preview !== undefined} className={returned ? 'animate-enter-back' : undefined}>
+                <h2 className="mb-4 text-xl font-bold tracking-[-0.01em]">下單</h2>
+                <Form
+                    action="/order-previews"
+                    method="post"
+                    options={{ preserveScroll: true }}
+                    onSuccess={({ flash }) => setPreview(flash.preview)}
+                    className="flex flex-col gap-4"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <input type="hidden" name="stock_id" value={stock.id} />
+                            <SegmentedControl
+                                label="買進或賣出"
+                                name="side"
+                                segments={[...sides]}
+                                value={side}
+                                onChange={setSide}
+                            />
+                            {errors.side && <p className="text-[0.8125rem] text-danger">{errors.side}</p>}
+                            <TextField
+                                label="限價（元）"
+                                name="price"
+                                inputMode="decimal"
+                                autoComplete="off"
+                                value={price}
+                                onChange={(event) => onPriceChange(event.target.value)}
+                                required
+                                error={errors.price}
+                                after={
+                                    <Stepper
+                                        labels={['降一檔', '升一檔']}
+                                        down={stepPrice(stock.kind, price, -1)}
+                                        up={stepPrice(stock.kind, price, 1)}
+                                        onStep={onPriceChange}
+                                    />
+                                }
+                            />
+                            <TextField
+                                label="股數（1 張 = 1,000 股）"
+                                name="quantity"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                value={quantity}
+                                onChange={(event) => setQuantity(event.target.value)}
+                                required
+                                error={errors.quantity}
+                                after={
+                                    <Stepper
+                                        labels={['少 1 張', '多 1 張']}
+                                        down={
+                                            shares !== null && shares > LOT
+                                                ? String(Math.ceil(shares / LOT) * LOT - LOT)
+                                                : null
+                                        }
+                                        up={
+                                            shares === null || shares < MAX_SHARES
+                                                ? String(
+                                                      Math.min(Math.floor((shares ?? 0) / LOT) * LOT + LOT, MAX_SHARES),
+                                                  )
+                                                : null
+                                        }
+                                        onStep={setQuantity}
+                                    />
+                                }
+                            />
+                            {lots && !errors.quantity && (
+                                <p
+                                    className={`-mt-2 text-[0.8125rem] ${shares !== null && shares > LOT && shares % LOT !== 0 ? 'text-danger' : 'text-secondary'}`}
+                                >
+                                    {lots}
+                                </p>
+                            )}
+                            <Estimate side={side} charges={charges} />
+                            <p className={`text-[0.8125rem] ${short ? 'text-danger' : 'text-secondary'}`}>
+                                {side === 'buy'
+                                    ? `可用現金 ${formatWhole(cash)} 元${short ? '，不夠支付' : ''}`
+                                    : `可賣 ${formatWhole(sellable)} 股${short ? '，不夠賣出' : ''}`}
+                            </p>
+                            <SubmitButton processing={processing} tone={side}>
+                                下一步：確認
+                            </SubmitButton>
+                        </>
+                    )}
+                </Form>
+            </div>
+            {preview && (
+                <OrderConfirmation
+                    stock={stock}
+                    preview={preview}
+                    onEdit={() => {
+                        setPreview(undefined);
+                        setReturned(true);
+                    }}
+                />
+            )}
         </section>
     );
+}
+
+interface StepperProps {
+    labels: [string, string];
+    /** What each button changes the value to, or `null` when it can't go that way. */
+    down: string | null;
+    up: string | null;
+    onStep: (value: string) => void;
+}
+
+function Stepper({ labels, down, up, onStep }: StepperProps) {
+    return (
+        <div className="flex shrink-0 items-center gap-0.5 pr-1">
+            {[down, up].map((value, index) => (
+                <button
+                    key={labels[index]}
+                    type="button"
+                    aria-label={labels[index]}
+                    title={labels[index]}
+                    disabled={value === null}
+                    onClick={() => value !== null && onStep(value)}
+                    className="pressable inline-flex size-9 cursor-pointer items-center justify-center rounded-lg text-lg text-label hover:bg-fill-strong disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                    {index === 0 ? <MinusIcon /> : <PlusIcon />}
+                </button>
+            ))}
+        </div>
+    );
+}
+
+/** The exchange's price step at `cents`, as `StockKind::tick` in src/models/stock.rs works it out. */
+function tick(kind: StockKind, cents: number) {
+    const dollars = Math.floor(cents / 100);
+
+    if (kind === 'etf') {
+        return dollars < 50 ? 1 : 5;
+    }
+
+    return dollars < 10 ? 1 : dollars < 50 ? 5 : dollars < 100 ? 10 : dollars < 500 ? 50 : dollars < 1000 ? 100 : 500;
+}
+
+function toCents(price: string) {
+    const digits = /^(\d+)(?:\.(\d{1,2}))?$/.exec(price.trim());
+
+    return digits ? Number(digits[1]) * 100 + Number((digits[2] ?? '').padEnd(2, '0')) : null;
+}
+
+/** The next price a step up or down the exchange's ticks, or `null` when there isn't one. */
+function stepPrice(kind: StockKind, price: string, direction: 1 | -1) {
+    const cents = toCents(price);
+
+    if (cents === null) {
+        return null;
+    }
+
+    if (direction > 0) {
+        const step = tick(kind, cents);
+
+        return fieldPrice((Math.floor(cents / step) * step + step) / 100);
+    }
+
+    // Below a boundary the smaller step applies, so 10.00 steps down to 9.99.
+    const step = tick(kind, Math.max(cents - 1, 0));
+    const next = Math.ceil(cents / step) * step - step;
+
+    return next > 0 ? fieldPrice(next / 100) : null;
 }
 
 interface Charges {
@@ -102,20 +234,19 @@ interface Charges {
  * nothing while the form doesn't hold a price and a quantity.
  */
 function estimate(kind: StockKind, side: Side, price: string, quantity: string): Charges | undefined {
-    const digits = /^(\d+)(?:\.(\d{1,2}))?$/.exec(price.trim());
+    const cents = toCents(price);
     const shares = /^\d+$/.test(quantity.trim()) ? Number(quantity) : 0;
 
-    if (!digits || shares === 0) {
+    if (cents === null || shares === 0) {
         return undefined;
     }
 
     // Counting in hundredths of a dollar keeps the sums exact.
-    const hundredths = Number(digits[1]) * 100 + Number((digits[2] ?? '').padEnd(2, '0'));
-    const amount = Math.floor((hundredths * shares) / 100);
+    const amount = Math.floor((cents * shares) / 100);
 
     return {
         amount,
-        fee: Math.max(Math.floor((amount * 1425) / 1_000_000), shares < 1000 ? 1 : 20),
+        fee: Math.max(Math.floor((amount * 1425) / 1_000_000), shares < LOT ? 1 : 20),
         tax: side === 'sell' ? Math.floor((amount * (kind === 'etf' ? 1 : 3)) / 1000) : 0,
     };
 }
@@ -124,17 +255,17 @@ function Estimate({ side, charges }: { side: Side; charges?: Charges }) {
     const isBuy = side === 'buy';
 
     return (
-        <div className="flex flex-col gap-1 rounded-md bg-zinc-50 px-3 py-2 text-sm">
+        <div className="flex flex-col gap-0.5 rounded-xl bg-surface-2 px-4 py-3">
             <div className="flex items-baseline justify-between gap-4">
-                <span className="text-zinc-600">預估金額</span>
-                <span className="font-semibold tabular-nums">
+                <span className="text-[0.8125rem] text-secondary">{isBuy ? '預估支付' : '預估收入'}</span>
+                <span className="text-lg font-semibold tabular-nums">
                     {charges
                         ? `${formatWhole(isBuy ? charges.amount + charges.fee : charges.amount - charges.fee - charges.tax)} 元`
-                        : '—'}
+                        : '–'}
                 </span>
             </div>
             {charges && (
-                <p className="text-xs text-zinc-600">
+                <p className="text-xs text-secondary">
                     {isBuy
                         ? `含手續費 ${formatWhole(charges.fee)} 元`
                         : `已扣手續費 ${formatWhole(charges.fee)} 元、證交稅 ${formatWhole(charges.tax)} 元`}
@@ -152,8 +283,11 @@ interface ConfirmationProps {
 
 function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
     const { live } = usePage().props;
+    const heading = useRef<HTMLHeadingElement>(null);
     const { amount, fee, tax } = preview;
     const isBuy = preview.side === 'buy';
+
+    useEffect(() => heading.current?.focus(), []);
 
     const rows = [
         ['股票', `${stock.name} ${stock.code}`],
@@ -163,46 +297,58 @@ function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
         ['金額', `${formatWhole(amount)} 元`],
         ['手續費', `${formatWhole(fee)} 元`],
         ['證交稅', `${formatWhole(tax)} 元`],
-        isBuy ? ['最多支付', `${formatWhole(amount + fee)} 元`] : ['最少收入', `${formatWhole(amount - fee - tax)} 元`],
         ['撮合日', preview.trade_date],
     ];
+    const total = isBuy ? ['最多支付', amount + fee] : ['最少收入', amount - fee - tax];
 
     return (
-        <Form action="/orders" method="post" className="flex flex-col gap-4">
-            {({ errors, processing }) => (
-                <>
-                    <input type="hidden" name="stock_id" value={preview.stock_id} />
-                    <input type="hidden" name="side" value={preview.side} />
-                    <input type="hidden" name="price" value={preview.price} />
-                    <input type="hidden" name="quantity" value={preview.quantity} />
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-                        {rows.map(([label, value]) => (
-                            <div key={label} className="contents">
-                                <dt className="text-zinc-600">{label}</dt>
-                                <dd className="text-right tabular-nums">{value}</dd>
+        <div className="flex animate-enter-forward flex-col gap-4">
+            <h2 ref={heading} tabIndex={-1} className="text-xl font-bold tracking-[-0.01em] outline-none">
+                確認委託
+            </h2>
+            <Form action="/orders" method="post" className="flex flex-col gap-4">
+                {({ errors, processing }) => (
+                    <>
+                        <input type="hidden" name="stock_id" value={preview.stock_id} />
+                        <input type="hidden" name="side" value={preview.side} />
+                        <input type="hidden" name="price" value={preview.price} />
+                        <input type="hidden" name="quantity" value={preview.quantity} />
+                        <dl className="flex flex-col text-[0.9375rem]">
+                            {rows.map(([label, value]) => (
+                                <div
+                                    key={label}
+                                    className="flex items-baseline justify-between gap-4 border-b border-separator py-2"
+                                >
+                                    <dt className="text-secondary">{label}</dt>
+                                    <dd className="text-right tabular-nums">{value}</dd>
+                                </div>
+                            ))}
+                            <div className="flex items-baseline justify-between gap-4 pt-3">
+                                <dt className="font-semibold">{total[0]}</dt>
+                                <dd className="text-right text-xl font-bold tabular-nums">
+                                    {formatWhole(Number(total[1]))} 元
+                                </dd>
                             </div>
-                        ))}
-                    </dl>
-                    <p className="text-sm text-zinc-600">
-                        {live
-                            ? '盤中照即時行情撮合：價格對得上就馬上成交，不然先掛著，等成交價碰到限價再成交。零股每分鐘撮合一次，要等下一次。收盤還沒成交就失效，不會留到隔天。'
-                            : '收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'}
-                    </p>
-                    {Object.values(errors).map((message) => (
-                        <p key={message} role="alert" className="text-sm text-red-600">
-                            {message}
+                        </dl>
+                        <p className="text-[0.8125rem] leading-relaxed text-secondary">
+                            {live
+                                ? '盤中照即時行情撮合：價格對得上就馬上成交，不然先掛著，等成交價碰到限價再成交。零股每分鐘撮合一次，要等下一次。收盤還沒成交就失效，不會留到隔天。'
+                                : '收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'}
                         </p>
-                    ))}
-                    <SubmitButton processing={processing}>確認下單</SubmitButton>
-                    <button
-                        type="button"
-                        onClick={onEdit}
-                        className="cursor-pointer text-sm font-medium underline underline-offset-4"
-                    >
-                        返回修改
-                    </button>
-                </>
-            )}
-        </Form>
+                        {Object.values(errors).map((message) => (
+                            <p key={message} role="alert" className="text-[0.8125rem] text-danger">
+                                {message}
+                            </p>
+                        ))}
+                        <SubmitButton processing={processing} tone={isBuy ? 'buy' : 'sell'}>
+                            {isBuy ? '確認買進' : '確認賣出'}
+                        </SubmitButton>
+                        <button type="button" onClick={onEdit} className={buttonClass({ tone: 'plain', block: true })}>
+                            返回修改
+                        </button>
+                    </>
+                )}
+            </Form>
+        </div>
     );
 }

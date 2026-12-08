@@ -6,7 +6,7 @@ import GuestLayout from '../../layouts/GuestLayout';
 
 export default function Register() {
     return (
-        <GuestLayout title="註冊">
+        <GuestLayout title="註冊" subtitle="新帳號會拿到 1,000,000 元虛擬現金。">
             <Form
                 action="/register"
                 method="post"
@@ -43,9 +43,9 @@ export default function Register() {
                     </>
                 )}
             </Form>
-            <p className="text-sm text-zinc-600">
+            <p className="text-center text-[0.9375rem] text-secondary">
                 已經有帳號了？
-                <Link href="/login" className="font-medium text-zinc-900 underline underline-offset-4">
+                <Link href="/login" className="font-medium text-accent underline-offset-4 hover:underline">
                     登入
                 </Link>
             </p>

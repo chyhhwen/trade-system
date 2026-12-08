@@ -25,7 +25,7 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route
             .get("/dashboard", dashboard::show)
-            .with_head(Head::new().title("主頁"));
+            .with_head(Head::new().title("資產"));
         route.post("/logout", sessions::destroy);
 
         route.get("/stocks", stocks::index).with_head(Head::new().title("股票"));

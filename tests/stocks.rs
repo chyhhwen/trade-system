@@ -88,7 +88,10 @@ async fn a_stock_page_shows_recent_prices_and_what_can_be_sold(app: Application)
         .equals("prices.0.date", "2026-12-02")
         .equals("cash", 1_000_000)
         .equals("sellable", 2_000)
-        .equals("watched", false);
+        .equals("watched", false)
+        // 富果's history and minute candles are only for live mode.
+        .missing("history")
+        .missing("intraday");
 
     Ok(())
 }

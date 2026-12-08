@@ -9,6 +9,7 @@ use crate::config::services::Fugle;
 
 const QUOTE: &str = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/{symbol}";
 const CANDLES: &str = "https://api.fugle.tw/marketdata/v1.0/stock/intraday/candles/{symbol}";
+const HISTORY: &str = "https://api.fugle.tw/marketdata/v1.0/stock/historical/candles/{symbol}";
 
 /// A price in the order book and the shares waiting at it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -64,13 +65,36 @@ impl Quote {
 }
 
 /// The trades of one minute, starting at `start`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Candle {
     #[serde(rename = "date")]
     pub start: Timestamp,
     pub open: Decimal,
     pub high: Decimal,
     pub low: Decimal,
+    pub close: Decimal,
+    pub volume: i64,
+}
+
+/// A session's candles, one for each minute that traded.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Intraday {
+    pub date: Date,
+    #[serde(default, rename(deserialize = "data"))]
+    pub candles: Vec<Candle>,
+}
+
+/// One day's trades in the history, like a [`crate::models::DailyPrice`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Day {
+    pub date: Date,
+    pub open: Decimal,
+    pub high: Decimal,
+    pub low: Decimal,
+    pub close: Decimal,
+    #[serde(default)]
+    pub change: Option<Decimal>,
+    /// Shares, odd lots included.
     pub volume: i64,
 }
 
@@ -99,32 +123,56 @@ pub async fn quote(code: &str, odd_lot: bool) -> laravel::Result<Quote> {
     Ok(quote)
 }
 
-/// Fetches a candle for each minute `code` traded in `date`'s session, with volumes in shares. Fails when the latest
-/// session is another day's.
-pub async fn candles(code: &str, odd_lot: bool, date: Date) -> laravel::Result<Vec<Candle>> {
-    #[derive(Deserialize)]
-    struct Candles {
-        date: Date,
-        #[serde(default)]
-        data: Vec<Candle>,
-    }
-
-    let mut candles: Candles = request(CANDLES, code, odd_lot, vec![("timeframe", "1")])?
+/// Fetches a candle for each minute `code` traded in its latest session, with volumes in shares.
+pub async fn intraday(code: &str, odd_lot: bool) -> laravel::Result<Intraday> {
+    let mut intraday: Intraday = request(CANDLES, code, odd_lot, vec![("timeframe", "1")])?
         .await?
         .json()?;
 
-    if candles.date != date {
-        return Err(laravel::Error::msg(format!(
-            "{code}'s candles are for {}, not {date}",
-            candles.date
-        )));
-    }
-
-    for candle in &mut candles.data {
+    for candle in &mut intraday.candles {
         candle.volume *= shares_per_unit(odd_lot);
     }
 
-    Ok(candles.data)
+    Ok(intraday)
+}
+
+/// Like [`intraday`], for `date`'s session. Fails when the latest session is another day's.
+pub async fn candles(code: &str, odd_lot: bool, date: Date) -> laravel::Result<Vec<Candle>> {
+    let intraday = intraday(code, odd_lot).await?;
+
+    if intraday.date != date {
+        return Err(laravel::Error::msg(format!(
+            "{code}'s candles are for {}, not {date}",
+            intraday.date
+        )));
+    }
+
+    Ok(intraday.candles)
+}
+
+/// Fetches the days `code` traded in the year up to `to`, oldest first.
+pub async fn history(code: &str, to: Date) -> laravel::Result<Vec<Day>> {
+    #[derive(Deserialize)]
+    struct History {
+        #[serde(default)]
+        data: Vec<Day>,
+    }
+
+    // 富果 serves less than a year at a time.
+    let from = to.checked_sub(1.year())?.tomorrow()?;
+
+    let days = request(HISTORY, code, false, vec![])?.query([
+        ("from", from.to_string()),
+        ("to", to.to_string()),
+        ("fields", "open,high,low,close,volume,change".to_owned()),
+        ("sort", "asc".to_owned()),
+    ]);
+
+    match days.await {
+        // 富果 answers 404 when no day in the range traded.
+        Err(client::Error::Status(response)) if response.status() == 404 => Ok(Vec::new()),
+        response => Ok(response?.json::<History>()?.data),
+    }
 }
 
 /// The board market counts in lots of 1,000 shares, and the odd-lot market in shares.

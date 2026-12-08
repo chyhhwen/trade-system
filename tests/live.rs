@@ -1,5 +1,5 @@
 use app::http::handlers::orders;
-use app::models::{Charges, Holding, Order, OrderStatus, Side, Stock, StockKind, User};
+use app::models::{Charges, DailyPrice, Holding, Order, OrderStatus, Side, Stock, StockKind, User};
 use laravel::http::client;
 use laravel::model::create;
 use laravel::numeric::Decimal;
@@ -568,6 +568,130 @@ async fn the_stock_page_shows_the_live_quote(app: Application) -> laravel::Resul
         .await
         .equals("quote.bids", json!([{ "price": "100", "size": 3_000 }]))
         .missing("prices");
+
+    Ok(())
+}
+
+#[laravel::test(app = live)]
+async fn the_stock_page_loads_the_years_history_after_it_renders(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    create!(Stock::factory() { code: "2330" }).await?;
+    app.travel_to(monday(10, 0, 0)?);
+
+    let history = json!({
+        "symbol": "2330",
+        "timeframe": "D",
+        "data": [
+            { "date": "2026-12-03", "open": 99, "high": 101, "low": 98.5, "close": 100, "volume": 25_137_280, "change": 1 },
+            { "date": "2026-12-04", "open": 100, "high": 100.5, "low": 97, "close": 97.5, "volume": 29_037_807, "change": -2.5 },
+        ],
+        "sort": "asc",
+    });
+
+    let http = client::fake()
+        .with("intraday/quote/2330", quote(json!({})))
+        .with("historical/candles/2330?*", history)
+        .prevent_stray_requests();
+
+    let page = app.get("/stocks/2330").acting_as(&user).await.assert_inertia();
+
+    page.missing("history")
+        .deferred("default", &["history"])
+        .missing("intraday");
+
+    page.load_deferred_props()
+        .await
+        .has_count("history", 2)
+        .equals("history.1.date", "2026-12-04")
+        .equals("history.1.low", "97")
+        .equals("history.1.change", "-2.5")
+        .equals("history.1.volume", 29_037_807);
+
+    // 富果 refuses a range of a whole year.
+    http.assert_sent(|request| {
+        request.url().contains("historical/candles/2330?")
+            && request.url().contains("from=2025-12-08&to=2026-12-07")
+            && request.has_header("x-api-key", "test-key")
+    });
+
+    Ok(())
+}
+
+#[laravel::test(app = live)]
+async fn without_the_history_the_stock_page_keeps_the_imported_prices(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let stock = create!(Stock::factory() { code: "2330" }).await?;
+    create!(DailyPrice::factory() { stock: &stock, date: date(2026, 12, 4) }).await?;
+    app.travel_to(monday(10, 0, 0)?);
+
+    let _http = client::fake()
+        .with("intraday/quote/2330", quote(json!({})))
+        .with("historical/candles/2330?*", 503)
+        .prevent_stray_requests();
+
+    app.get("/stocks/2330")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("prices", 1)
+        .load_deferred_props()
+        .await
+        .equals("history", Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test(app = live)]
+async fn a_stock_that_has_not_traded_all_year_has_no_history(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    create!(Stock::factory() { code: "2330" }).await?;
+    app.travel_to(monday(10, 0, 0)?);
+
+    let _http = client::fake()
+        .with("intraday/quote/2330", quote(json!({})))
+        .with("historical/candles/2330?*", 404)
+        .prevent_stray_requests();
+
+    app.get("/stocks/2330")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .load_deferred_props()
+        .await
+        .equals("history", json!([]));
+
+    Ok(())
+}
+
+#[laravel::test(app = live)]
+async fn the_stock_page_sends_minute_candles_when_the_chart_asks(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    create!(Stock::factory() { code: "2330" }).await?;
+    app.travel_to(monday(10, 3, 0)?);
+
+    let _http = client::fake()
+        .with("intraday/quote/2330", quote(json!({})))
+        .with(
+            "intraday/candles/2330?timeframe=1",
+            candles(&[
+                candle("09:00", 101, 100.5, 101.5, 30),
+                candle("09:01", 101.5, 101, 102.5, 10),
+            ]),
+        )
+        .prevent_stray_requests();
+
+    let page = app.get("/stocks/2330").acting_as(&user).await.assert_inertia();
+
+    page.missing("intraday");
+
+    page.reload_only(&["intraday"])
+        .await
+        .equals("intraday.date", "2026-12-07")
+        .has_count("intraday.candles", 2)
+        .equals("intraday.candles.1.date", "2026-12-07T01:01:00Z")
+        .equals("intraday.candles.1.close", "101.5")
+        .equals("intraday.candles.1.volume", 10_000)
+        .missing("quote");
 
     Ok(())
 }

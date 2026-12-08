@@ -3,7 +3,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::actions::quotes::{self, Quote};
+use crate::actions::quotes::{self, Day, Intraday, Quote};
 use crate::models::{DailyPrice, Stock, User};
 
 pub mod watch;
@@ -40,7 +40,13 @@ pub async fn index(user: Authenticated<User>, Query(filters): Query<StockFilters
 }
 
 pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Page> {
-    let prices = stock.prices().order_by(DailyPrice::date.desc()).limit(20).get().await?;
+    // About a year of sessions, for the chart.
+    let prices = stock
+        .prices()
+        .order_by(DailyPrice::date.desc())
+        .limit(250)
+        .get()
+        .await?;
 
     let watched = user
         .watched_stocks()
@@ -52,6 +58,8 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
     head::merge(Head::new().title(format!("{} {}", stock.code, stock.name)));
 
     let code = stock.code.clone();
+    let history_code = stock.code.clone();
+    let intraday_code = stock.code.clone();
 
     Ok(inertia::render(
         "stocks/Show",
@@ -61,6 +69,11 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
             cash => user.cash,
             sellable => user.sellable(&stock).await?,
             quote => inertia::lazy(async move || live_quote(&code).await),
+            // 富果's history reaches back further than the imported prices, but only its key's owner may see it.
+            if quotes::enabled() {
+                history => inertia::defer(async move || live_history(&history_code).await),
+                intraday => inertia::optional(async move || live_intraday(&intraday_code).await),
+            }
             stock,
         },
     ))
@@ -75,5 +88,23 @@ async fn live_quote(code: &str) -> Option<Quote> {
     quotes::quote(code, false)
         .await
         .inspect_err(|error| tracing::warn!(%error, code, "The live quote couldn't be fetched"))
+        .ok()
+}
+
+/// The year's days up to today, or `None` when they can't be fetched and the chart falls back to the imported prices.
+async fn live_history(code: &str) -> laravel::Result<Option<Vec<Day>>> {
+    let today = laravel::now().in_tz("Asia/Taipei")?.date();
+
+    Ok(quotes::history(code, today)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, code, "The price history couldn't be fetched"))
+        .ok())
+}
+
+/// The latest session's minute candles, or `None` when they can't be fetched.
+async fn live_intraday(code: &str) -> Option<Intraday> {
+    quotes::intraday(code, false)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, code, "The minute candles couldn't be fetched"))
         .ok()
 }

@@ -5,6 +5,7 @@ import OrderTable from '../components/OrderTable';
 import { formatPercent, formatPrice, formatWhole } from '../format';
 import AppLayout from '../layouts/AppLayout';
 import type { Order, QuotedStock } from '../types/models';
+import { buttonClass, table } from '../ui';
 
 interface Position {
     id: number;
@@ -26,49 +27,66 @@ interface Props {
 
 export default function Dashboard({ cash, reserved, value, profit, holdings, orders, tradeDate }: Props) {
     const { user } = usePage().props.auth;
+    const total = cash + reserved + value;
+    // What the account started with, since the profit is counted from there.
+    const start = total - profit;
 
     return (
-        <AppLayout title={`歡迎，${user?.name}`}>
-            <section className="flex flex-col gap-6 rounded-lg border border-zinc-200 bg-white p-6">
-                <div className="flex flex-col gap-1">
-                    <span className="text-sm text-zinc-600">總資產（元）</span>
-                    <span className="text-5xl font-semibold">{formatWhole(cash + reserved + value)}</span>
-                    <span className="text-sm text-zinc-600">
-                        開始到現在的損益 <Change value={profit} format={formatWhole} />
-                    </span>
+        <AppLayout title="資產" subtitle={`歡迎，${user?.name}`}>
+            <section aria-labelledby="total" className="card flex flex-col gap-7 p-6 sm:p-8">
+                <div className="flex flex-col gap-1.5">
+                    <h2 id="total" className="text-[0.9375rem] font-medium text-secondary">
+                        總資產
+                    </h2>
+                    <p className="text-5xl font-bold tracking-[-0.03em] sm:text-6xl">
+                        {formatWhole(total)}
+                        <span className="ml-1.5 text-xl font-semibold tracking-normal text-secondary">元</span>
+                    </p>
+                    <p className="text-[0.9375rem] text-secondary">
+                        開始到現在的損益{' '}
+                        <Change
+                            value={profit}
+                            format={formatWhole}
+                            percent={start > 0 ? (profit / start) * 100 : undefined}
+                        />
+                    </p>
                 </div>
-                <dl className="grid gap-4 sm:grid-cols-3">
-                    <Figure label="可用現金" value={cash} />
-                    <Figure label="買進委託保留" value={reserved} />
-                    <Figure label="持股市值" value={value} />
-                </dl>
+                <Allocation
+                    parts={[
+                        { label: '持股市值', value, color: 'var(--part-1)' },
+                        { label: '買進委託保留', value: reserved, color: 'var(--part-2)' },
+                        { label: '可用現金', value: cash, color: 'var(--part-3)' },
+                    ]}
+                />
             </section>
 
-            <section className="flex flex-col gap-4">
-                <h2 className="font-semibold">持股</h2>
+            <section aria-labelledby="holdings" className="flex flex-col gap-3">
+                <h2 id="holdings" className="text-xl font-bold tracking-[-0.01em]">
+                    持股
+                </h2>
                 {holdings.length === 0 ? (
-                    <p className="text-sm text-zinc-600">
-                        還沒有持股，到
-                        <Link href="/stocks" className="underline underline-offset-4">
-                            股票
+                    <div className="card flex flex-col items-start gap-4 p-6">
+                        <p className="text-[0.9375rem] text-secondary">
+                            還沒有持股。挑一檔股票，下第一張委託練習看看。
+                        </p>
+                        <Link href="/stocks" className={buttonClass({ size: 'sm' })}>
+                            去看股票
                         </Link>
-                        頁選一檔練習。
-                    </p>
+                    </div>
                 ) : (
-                    <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
-                        <table className="w-full text-sm whitespace-nowrap tabular-nums">
-                            <thead className="border-b border-zinc-200 text-left text-zinc-600">
+                    <div className="card overflow-x-auto">
+                        <table className="w-full text-[0.9375rem] whitespace-nowrap tabular-nums">
+                            <thead className={table.head}>
                                 <tr>
-                                    <th className="px-4 py-3 font-medium">股票</th>
-                                    <th className="px-4 py-3 text-right font-medium">股數</th>
-                                    <th className="px-4 py-3 text-right font-medium">平均成本</th>
-                                    <th className="px-4 py-3 text-right font-medium">收盤價</th>
-                                    <th className="px-4 py-3 text-right font-medium">市值</th>
-                                    <th className="px-4 py-3 text-right font-medium">損益</th>
-                                    <th className="px-4 py-3 text-right font-medium">報酬率</th>
+                                    <th className={table.th}>股票</th>
+                                    <th className={`${table.th} hidden text-right sm:table-cell`}>股數</th>
+                                    <th className={`${table.th} hidden text-right md:table-cell`}>平均成本</th>
+                                    <th className={`${table.th} hidden text-right md:table-cell`}>收盤價</th>
+                                    <th className={`${table.th} text-right`}>市值</th>
+                                    <th className={`${table.th} text-right`}>損益</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-zinc-100">
+                            <tbody>
                                 {holdings.map((position) => (
                                     <PositionRow key={position.id} position={position} />
                                 ))}
@@ -79,8 +97,10 @@ export default function Dashboard({ cash, reserved, value, profit, holdings, ord
             </section>
 
             {orders.length > 0 && (
-                <section className="flex flex-col gap-4">
-                    <h2 className="font-semibold">等待撮合的委託</h2>
+                <section aria-labelledby="pending" className="flex flex-col gap-3">
+                    <h2 id="pending" className="text-xl font-bold tracking-[-0.01em]">
+                        等待撮合的委託
+                    </h2>
                     <OrderTable orders={orders} tradeDate={tradeDate} />
                 </section>
             )}
@@ -88,11 +108,53 @@ export default function Dashboard({ cash, reserved, value, profit, holdings, ord
     );
 }
 
-function Figure({ label, value }: { label: string; value: number }) {
+interface Part {
+    label: string;
+    value: number;
+    color: string;
+}
+
+/** One whole split into its parts: a thin bar, with the names and amounts in the legend under it. */
+function Allocation({ parts }: { parts: Part[] }) {
+    const total = parts.reduce((sum, part) => sum + part.value, 0);
+
+    if (total <= 0) {
+        return null;
+    }
+
     return (
-        <div className="flex flex-col gap-1">
-            <dt className="text-sm text-zinc-600">{label}</dt>
-            <dd className="text-xl font-semibold">{formatWhole(value)}</dd>
+        <div className="flex flex-col gap-4">
+            <div aria-hidden className="flex h-2 gap-0.5 overflow-hidden rounded-full">
+                {parts
+                    .filter((part) => part.value > 0)
+                    .map((part) => (
+                        <div
+                            key={part.label}
+                            className="h-full first:rounded-l-full last:rounded-r-full"
+                            style={{ flexGrow: part.value, flexBasis: 0, backgroundColor: part.color }}
+                        />
+                    ))}
+            </div>
+            <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-3">
+                {parts.map((part) => (
+                    <div key={part.label} className="flex flex-col gap-0.5">
+                        <dt className="flex items-center gap-2 text-[0.8125rem] text-secondary">
+                            <span
+                                aria-hidden
+                                className="size-2.5 rounded-full"
+                                style={{ backgroundColor: part.color }}
+                            />
+                            {part.label}
+                        </dt>
+                        <dd className="pl-[1.125rem] text-lg font-semibold">
+                            {formatWhole(part.value)}
+                            <span className="ml-2 text-[0.8125rem] font-normal text-secondary">
+                                {formatPercent((part.value / total) * 100)}
+                            </span>
+                        </dd>
+                    </div>
+                ))}
+            </dl>
         </div>
     );
 }
@@ -102,22 +164,29 @@ function PositionRow({ position }: { position: Position }) {
     const profit = value - cost;
 
     return (
-        <tr>
-            <td className="px-4 py-3">
-                <Link href={`/stocks/${stock.code}`} className="underline underline-offset-4">
+        <tr className={`${table.row} relative hover:bg-fill/50`}>
+            <td className={`${table.td} ${table.name}`}>
+                <Link href={`/stocks/${stock.code}`} className="font-medium after:absolute after:inset-0">
                     {stock.name}
                 </Link>{' '}
-                <span className="text-zinc-600">{stock.code}</span>
+                <span className="text-secondary max-sm:hidden">{stock.code}</span>
+                <span className="block text-[0.8125rem] text-secondary sm:hidden">
+                    {stock.code}・{formatWhole(quantity)} 股
+                </span>
             </td>
-            <td className="px-4 py-3 text-right">{formatWhole(quantity)}</td>
-            <td className="px-4 py-3 text-right">{formatPrice(cost / quantity)}</td>
-            <td className="px-4 py-3 text-right">{stock.latest_price ? formatPrice(stock.latest_price.close) : '–'}</td>
-            <td className="px-4 py-3 text-right">{formatWhole(value)}</td>
-            <td className="px-4 py-3 text-right">
-                <Change value={profit} format={formatWhole} />
+            <td className={`${table.td} hidden text-right sm:table-cell`}>{formatWhole(quantity)}</td>
+            <td className={`${table.td} hidden text-right md:table-cell`}>{formatPrice(cost / quantity)}</td>
+            <td className={`${table.td} hidden text-right md:table-cell`}>
+                {stock.latest_price ? formatPrice(stock.latest_price.close) : '–'}
             </td>
-            <td className="px-4 py-3 text-right">
-                <Change value={(profit / cost) * 100} format={formatPercent} />
+            <td className={`${table.td} text-right font-medium`}>{formatWhole(value)}</td>
+            <td className={`${table.td} text-right`}>
+                <span className="flex flex-col items-end">
+                    <Change value={profit} format={formatWhole} />
+                    <span className="text-[0.8125rem]">
+                        <Change value={(profit / cost) * 100} format={formatPercent} />
+                    </span>
+                </span>
             </td>
         </tr>
     );

@@ -11,6 +11,33 @@ export interface DailyPrice {
     volume: number;
 }
 
+/** A day from 富果's history in live mode, shaped like a `DailyPrice`. */
+export interface Day {
+    date: string;
+    open: string;
+    high: string;
+    low: string;
+    close: string;
+    change: string | null;
+    volume: number;
+}
+
+/** A minute's trades in live mode. `date` is when the minute starts, and `volume` is in shares. */
+export interface Candle {
+    date: string;
+    open: string;
+    high: string;
+    low: string;
+    close: string;
+    volume: number;
+}
+
+/** A session's minute candles. */
+export interface Intraday {
+    date: string;
+    candles: Candle[];
+}
+
 export type StockKind = 'common' | 'etf';
 
 export interface Stock {
