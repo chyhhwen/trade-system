@@ -1,10 +1,11 @@
 import { Link, usePage } from '@inertiajs/react';
 
 import Change from '../components/Change';
+import MarketSwitch, { marketUrl } from '../components/MarketSwitch';
 import OrderTable from '../components/OrderTable';
-import { formatPercent, formatPrice, formatWhole } from '../format';
+import { currencies, formatMoney, formatPercent, formatPrice, formatWhole, inDollars } from '../format';
 import AppLayout from '../layouts/AppLayout';
-import type { Order, QuotedStock } from '../types/models';
+import type { Market, Order, QuotedStock } from '../types/models';
 import { buttonClass, table } from '../ui';
 
 interface Position {
@@ -16,6 +17,8 @@ interface Position {
 }
 
 interface Props {
+    /** The market whose account this is. Each has its own cash, in its own money. */
+    market: Market;
     cash: number;
     reserved: number;
     value: number;
@@ -25,33 +28,42 @@ interface Props {
     tradeDate: string;
 }
 
-export default function Dashboard({ cash, reserved, value, profit, holdings, orders, tradeDate }: Props) {
+export default function Dashboard({ market, cash, reserved, value, profit, holdings, orders, tradeDate }: Props) {
     const { user } = usePage().props.auth;
     const total = cash + reserved + value;
     // What the account started with, since the profit is counted from there.
     const start = total - profit;
+    const money = (amount: number) => formatMoney(amount, market);
 
     return (
-        <AppLayout title="資產" subtitle={`歡迎，${user?.name}`}>
+        <AppLayout
+            title="資產"
+            subtitle={market === 'us' ? '美股帳戶，用美元計價，和台股的現金分開。' : `歡迎，${user?.name}`}
+            accessory={<MarketSwitch market={market} />}
+            market={market}
+        >
             <section aria-labelledby="total" className="card flex flex-col gap-7 p-6 sm:p-8">
                 <div className="flex flex-col gap-1.5">
                     <h2 id="total" className="text-[0.9375rem] font-medium text-secondary">
                         總資產
                     </h2>
                     <p className="text-5xl font-bold tracking-[-0.03em] sm:text-6xl">
-                        {formatWhole(total)}
-                        <span className="ml-1.5 text-xl font-semibold tracking-normal text-secondary">元</span>
+                        {money(total)}
+                        <span className="ml-1.5 text-xl font-semibold tracking-normal text-secondary">
+                            {currencies[market]}
+                        </span>
                     </p>
                     <p className="text-[0.9375rem] text-secondary">
                         開始到現在的損益{' '}
                         <Change
                             value={profit}
-                            format={formatWhole}
+                            format={money}
                             percent={start > 0 ? (profit / start) * 100 : undefined}
                         />
                     </p>
                 </div>
                 <Allocation
+                    format={money}
                     parts={[
                         { label: '持股市值', value, color: 'var(--part-1)' },
                         { label: '買進委託保留', value: reserved, color: 'var(--part-2)' },
@@ -69,7 +81,7 @@ export default function Dashboard({ cash, reserved, value, profit, holdings, ord
                         <p className="text-[0.9375rem] text-secondary">
                             還沒有持股。挑一檔股票，下第一張委託練習看看。
                         </p>
-                        <Link href="/stocks" className={buttonClass({ size: 'sm' })}>
+                        <Link href={marketUrl('/stocks', market)} className={buttonClass({ size: 'sm' })}>
                             去看股票
                         </Link>
                     </div>
@@ -88,7 +100,7 @@ export default function Dashboard({ cash, reserved, value, profit, holdings, ord
                             </thead>
                             <tbody>
                                 {holdings.map((position) => (
-                                    <PositionRow key={position.id} position={position} />
+                                    <PositionRow key={position.id} position={position} format={money} />
                                 ))}
                             </tbody>
                         </table>
@@ -115,7 +127,7 @@ interface Part {
 }
 
 /** One whole split into its parts: a thin bar, with the names and amounts in the legend under it. */
-function Allocation({ parts }: { parts: Part[] }) {
+function Allocation({ parts, format }: { parts: Part[]; format: (amount: number) => string }) {
     const total = parts.reduce((sum, part) => sum + part.value, 0);
 
     if (total <= 0) {
@@ -147,7 +159,7 @@ function Allocation({ parts }: { parts: Part[] }) {
                             {part.label}
                         </dt>
                         <dd className="pl-[1.125rem] text-lg font-semibold">
-                            {formatWhole(part.value)}
+                            {format(part.value)}
                             <span className="ml-2 text-[0.8125rem] font-normal text-secondary">
                                 {formatPercent((part.value / total) * 100)}
                             </span>
@@ -159,7 +171,7 @@ function Allocation({ parts }: { parts: Part[] }) {
     );
 }
 
-function PositionRow({ position }: { position: Position }) {
+function PositionRow({ position, format }: { position: Position; format: (amount: number) => string }) {
     const { stock, quantity, cost, value } = position;
     const profit = value - cost;
 
@@ -175,14 +187,16 @@ function PositionRow({ position }: { position: Position }) {
                 </span>
             </td>
             <td className={`${table.td} hidden text-right sm:table-cell`}>{formatWhole(quantity)}</td>
-            <td className={`${table.td} hidden text-right md:table-cell`}>{formatPrice(cost / quantity)}</td>
+            <td className={`${table.td} hidden text-right md:table-cell`}>
+                {formatPrice(inDollars(cost, stock.market) / quantity)}
+            </td>
             <td className={`${table.td} hidden text-right md:table-cell`}>
                 {stock.latest_price ? formatPrice(stock.latest_price.close) : '–'}
             </td>
-            <td className={`${table.td} text-right font-medium`}>{formatWhole(value)}</td>
+            <td className={`${table.td} text-right font-medium`}>{format(value)}</td>
             <td className={`${table.td} text-right`}>
                 <span className="flex flex-col items-end">
-                    <Change value={profit} format={formatWhole} />
+                    <Change value={profit} format={format} />
                     <span className="text-[0.8125rem]">
                         <Change value={(profit / cost) * 100} format={formatPercent} />
                     </span>

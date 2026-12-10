@@ -1,7 +1,7 @@
 import { router, usePage, usePoll } from '@inertiajs/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
-import { formatPrice, formatWhole } from '../format';
+import { formatPrice, formatWhole, volumes } from '../format';
 import {
     type Bar,
     type Timeframe,
@@ -15,7 +15,7 @@ import {
 } from '../kline/bars';
 import type { Average } from '../kline/draw';
 import { marketMayBeOpen } from '../market';
-import type { DailyPrice, Day, Intraday, Quote, Stock } from '../types/models';
+import type { DailyPrice, Day, Intraday, Market, Quote, Stock } from '../types/models';
 import { table } from '../ui';
 import Change from './Change';
 import { MinusIcon, PlusIcon } from './icons';
@@ -26,7 +26,10 @@ interface Props {
     stock: Stock;
     /** The imported days, newest first. */
     prices: DailyPrice[];
-    /** 富果's year of days in live mode: missing while it loads, and `null` when it couldn't be fetched. */
+    /**
+     * A year of days from 富果 in live mode, or from Massive for a US stock: missing while it loads, and `null` when
+     * it couldn't be fetched.
+     */
     history?: Day[] | null;
     /** The minutes of 富果's latest session, once the chart asks for them, or `null` when they couldn't be fetched. */
     intraday?: Intraday | null;
@@ -40,7 +43,7 @@ const periods = [5, 20, 60];
 
 const isMinutes = (timeframe: Timeframe) => timeframe === '1m' || timeframe === '5m';
 
-/** 富果's days where it has them, and the imported ones it doesn't. */
+/** The fetched days where there are some, and the imported ones they don't cover. */
 function combine(prices: DailyPrice[], history: Day[] | null | undefined) {
     if (!history?.length) {
         return prices;
@@ -52,7 +55,9 @@ function combine(prices: DailyPrice[], history: Day[] | null | undefined) {
 }
 
 export default function StockChart({ stock, prices, history, intraday, quote, children }: Props) {
-    const { live } = usePage().props;
+    const { usMarket } = usePage().props;
+    // Only Taiwanese stocks have live quotes and minute candles.
+    const live = usePage().props.live && stock.market === 'tw';
     const [selected, setSelected] = useState<Timeframe>('D');
     // The chart keeps the last bars it could draw, dimmed, while the minutes load.
     const [ready, setReady] = useState<Timeframe>('D');
@@ -148,10 +153,12 @@ export default function StockChart({ stock, prices, history, intraday, quote, ch
                     {isMinutes(shown) ? '這段時間還沒有分 K。' : '還沒有成交價，畫不出 K 線。'}
                 </p>
             ) : mode === 'table' ? (
-                <BarTable bars={bars} timeframe={shown} />
+                <BarTable bars={bars} timeframe={shown} market={stock.market} />
             ) : (
                 <div className="flex flex-col gap-2">
-                    {bar && <Readout bar={bar} timeframe={shown} latest={index === bars.length - 1} />}
+                    {bar && (
+                        <Readout bar={bar} timeframe={shown} latest={index === bars.length - 1} market={stock.market} />
+                    )}
                     <div className="flex items-center justify-between gap-2">
                         <Legend
                             averages={averages}
@@ -176,6 +183,7 @@ export default function StockChart({ stock, prices, history, intraday, quote, ch
                         bars={bars}
                         averages={averages}
                         timeframe={shown}
+                        market={stock.market}
                         label={`${stock.name}的${names[shown]} K 線，共 ${formatWhole(bars.length)} 根`}
                         dimmed={loading}
                         onCursorChange={setCursor}
@@ -184,7 +192,11 @@ export default function StockChart({ stock, prices, history, intraday, quote, ch
             )}
 
             <p className="text-[0.8125rem] text-secondary" aria-live="polite">
-                {loading ? '正在向富果載入分 K…' : sourceOf(live, shown, history, intraday, days.length)}
+                {loading
+                    ? '正在向富果載入分 K…'
+                    : stock.market === 'us'
+                      ? usSourceOf(usMarket, history, days.length)
+                      : sourceOf(live, shown, history, intraday, days.length)}
             </p>
         </section>
     );
@@ -220,8 +232,31 @@ function sourceOf(
     return '日 K 來自富果行情 API，盤中跟著即時報價更新。';
 }
 
+function usSourceOf(usMarket: boolean, history: Day[] | null | undefined, days: number) {
+    if (!usMarket) {
+        return `日 K 來自之前匯入的 Massive 資料，這裡畫出最近 ${formatWhole(days)} 個交易日。`;
+    }
+
+    if (history === undefined) {
+        return '正在向 Massive 載入一年的日 K…';
+    }
+
+    if (history === null) {
+        return `Massive 免費方案每分鐘只能查 5 次，歷史股價暫時拿不到，先畫匯入的 ${formatWhole(days)} 個交易日，稍後重新整理再試。`;
+    }
+
+    return '日 K 來自 Massive，每天美股收盤後更新，分割前的價格已經換算成分割後的。';
+}
+
+interface ReadoutProps {
+    bar: Bar;
+    timeframe: Timeframe;
+    latest: boolean;
+    market: Market;
+}
+
 /** The bar under the crosshair, or the newest one, in words. */
-function Readout({ bar, timeframe, latest }: { bar: Bar; timeframe: Timeframe; latest: boolean }) {
+function Readout({ bar, timeframe, latest, market }: ReadoutProps) {
     const change = bar.previousClose === null ? null : bar.close - bar.previousClose;
     const prices = [
         ['開', bar.open],
@@ -253,7 +288,9 @@ function Readout({ bar, timeframe, latest }: { bar: Bar; timeframe: Timeframe; l
                 )}
                 <div className="flex gap-1">
                     <dt className="text-secondary">量</dt>
-                    <dd>{formatWhole(Math.floor(bar.volume / 1000))} 張</dd>
+                    <dd>
+                        {volumes[market].format(bar.volume)} {volumes[market].unit}
+                    </dd>
                 </div>
             </dl>
         </div>
@@ -314,7 +351,7 @@ function ZoomButton({ label, onClick, children }: { label: string; onClick: () =
 }
 
 /** The chart's bars as a table, newest first: the same numbers for anyone who'd rather read them. */
-function BarTable({ bars, timeframe }: { bars: Bar[]; timeframe: Timeframe }) {
+function BarTable({ bars, timeframe, market }: { bars: Bar[]; timeframe: Timeframe; market: Market }) {
     return (
         <div className="max-h-[26rem] overflow-auto rounded-xl border border-separator">
             <table className="w-full text-[0.875rem] whitespace-nowrap tabular-nums">
@@ -326,7 +363,7 @@ function BarTable({ bars, timeframe }: { bars: Bar[]; timeframe: Timeframe }) {
                         <th className={`${table.th} text-right`}>最低</th>
                         <th className={`${table.th} text-right`}>收盤</th>
                         <th className={`${table.th} text-right`}>漲跌</th>
-                        <th className={`${table.th} text-right`}>成交張數</th>
+                        <th className={`${table.th} text-right`}>{volumes[market].column}</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -344,7 +381,7 @@ function BarTable({ bars, timeframe }: { bars: Bar[]; timeframe: Timeframe }) {
                                     <Change value={bar.close - bar.previousClose} format={formatPrice} />
                                 )}
                             </td>
-                            <td className={`${table.td} text-right`}>{formatWhole(Math.floor(bar.volume / 1000))}</td>
+                            <td className={`${table.td} text-right`}>{volumes[market].format(bar.volume)}</td>
                         </tr>
                     ))}
                 </tbody>

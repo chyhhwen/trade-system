@@ -20,6 +20,9 @@ pub fn configure() -> ApplicationBuilder {
             ("FUGLE_API_KEY", ""),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
+            // Likewise for Massive, and a test that turns US stocks on doesn't wait between requests.
+            ("MASSIVE_API_KEY", ""),
+            ("MASSIVE_REQUESTS_PER_MINUTE", "0"),
             ("OTEL_SDK_DISABLED", "true"),
             ("QUEUE_CONNECTION", "sync"),
             ("SEARCH_ENGINE", "database"),

@@ -2,20 +2,25 @@ import { Form, Link } from '@inertiajs/react';
 
 import Change from '../../components/Change';
 import { SearchIcon } from '../../components/icons';
+import MarketSwitch, { marketUrl } from '../../components/MarketSwitch';
 import Pagination from '../../components/Pagination';
 import WatchButton from '../../components/WatchButton';
-import { formatPercent, formatPrice, formatWhole } from '../../format';
+import { formatPercent, formatPrice, formatWhole, volumes } from '../../format';
 import AppLayout from '../../layouts/AppLayout';
-import type { Paginated, QuotedStock } from '../../types/models';
+import type { Market, Paginated, QuotedStock } from '../../types/models';
 import { buttonClass, table } from '../../ui';
 
 interface Props {
     stocks: Paginated<QuotedStock>;
-    filters: { q: string; watched: boolean };
+    filters: { q: string; watched: boolean; market: Market };
     watched: number[];
 }
 
+const listed: Record<Market, string> = { tw: '上市普通股和 ETF', us: '美國掛牌的普通股、ADR 和 ETF' };
+
 export default function Index({ stocks, filters, watched }: Props) {
+    const { market } = filters;
+
     return (
         <AppLayout
             title={filters.watched ? '自選' : '股票'}
@@ -24,13 +29,16 @@ export default function Index({ stocks, filters, watched }: Props) {
                     ? `符合「${filters.q}」的有 ${formatWhole(stocks.total)} 檔。`
                     : filters.watched
                       ? '你加入自選的股票，照最近一天的成交量排列。'
-                      : `上市普通股和 ETF 共 ${formatWhole(stocks.total)} 檔，照最近一天的成交量排列。`
+                      : `${listed[market]} 共 ${formatWhole(stocks.total)} 檔，照最近一天的成交量排列。`
             }
+            accessory={<MarketSwitch market={market} />}
+            market={market}
         >
             <Form action="/stocks" method="get" className="flex gap-2" role="search">
                 {({ processing }) => (
                     <>
                         {filters.watched && <input type="hidden" name="watched" value="true" />}
+                        {market === 'us' && <input type="hidden" name="market" value="us" />}
                         <div className="flex h-11 w-full max-w-sm items-center gap-2 rounded-xl bg-fill px-3.5 text-secondary transition-shadow focus-within:ring-2 focus-within:ring-accent">
                             <SearchIcon className="shrink-0 text-lg" />
                             <input
@@ -56,7 +64,7 @@ export default function Index({ stocks, filters, watched }: Props) {
                             : '找不到符合的股票，換個代號或名稱試試。'}
                     </p>
                     {filters.watched && !filters.q && (
-                        <Link href="/stocks" className={buttonClass({ size: 'sm' })}>
+                        <Link href={marketUrl('/stocks', market)} className={buttonClass({ size: 'sm' })}>
                             去看股票
                         </Link>
                     )}
@@ -73,7 +81,9 @@ export default function Index({ stocks, filters, watched }: Props) {
                                 <th className={`${table.th} text-right`}>收盤價</th>
                                 <th className={`${table.th} hidden text-right sm:table-cell`}>漲跌</th>
                                 <th className={`${table.th} text-right`}>漲跌幅</th>
-                                <th className={`${table.th} hidden text-right md:table-cell`}>成交張數</th>
+                                <th className={`${table.th} hidden text-right md:table-cell`}>
+                                    {volumes[market].column}
+                                </th>
                                 <th className={`${table.th} hidden md:table-cell`}>日期</th>
                             </tr>
                         </thead>
@@ -116,7 +126,7 @@ function StockRow({ stock, watched }: { stock: QuotedStock; watched: boolean }) 
                         <Change value={(change / (Number(price.close) - change)) * 100} format={formatPercent} pill />
                     </td>
                     <td className={`${table.td} hidden text-right md:table-cell`}>
-                        {formatWhole(Math.floor(price.volume / 1000))}
+                        {volumes[stock.market].format(price.volume)}
                     </td>
                     <td className={`${table.td} hidden text-secondary md:table-cell`}>{price.date}</td>
                 </>

@@ -8,7 +8,7 @@ use laravel::prelude::*;
 use laravel::time::civil::{Date, Time, time};
 use serde::Deserialize;
 
-use crate::models::{DailyPrice, Stock, StockKind};
+use crate::models::{DailyPrice, Market, Stock, StockKind};
 
 /// The exchange's open data file. It holds one day, which is a day fresher here than on openapi.twse.com.tw.
 const SOURCE: &str = "https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data";
@@ -74,6 +74,7 @@ pub async fn import() -> laravel::Result<Date> {
     Stock::upsert(stocks, [Stock::code], (Stock::name, Stock::kind)).await?;
 
     let ids: HashMap<String, i64> = Stock::query()
+        .filter(Stock::market.eq(Market::Tw))
         .get()
         .await?
         .into_iter()
@@ -122,26 +123,19 @@ pub async fn import() -> laravel::Result<Date> {
 /// out by now, and no import was tried in the past hour. Holidays look like trading days here, so during one this
 /// tries once an hour until the next trading day's file comes out.
 pub async fn are_due() -> laravel::Result<bool> {
-    let expected = latest_published_date()?;
-    let stored: Option<Date> = DailyPrice::query().max(DailyPrice::date).await?;
+    let expected = Market::Tw.last_weekday_by(PUBLISHED_AT)?;
+    let stored = latest_date(Market::Tw).await?;
 
     Ok(stored.is_none_or(|date| date < expected) && cache::add("prices:import-tried", true, 1.hour()).await?)
 }
 
-/// The last weekday whose file the exchange should have published by now.
-fn latest_published_date() -> laravel::Result<Date> {
-    let now = laravel::now().in_tz("Asia/Taipei")?;
-    let mut date = now.date();
-
-    if now.time() < PUBLISHED_AT {
-        date = date.yesterday()?;
-    }
-
-    while date.is_weekend() {
-        date = date.yesterday()?;
-    }
-
-    Ok(date)
+/// The latest day with prices stored for `market`'s stocks.
+pub async fn latest_date(market: Market) -> laravel::Result<Option<Date>> {
+    DailyPrice::query()
+        .has_where(DailyPrice::stock, Stock::market.eq(market))
+        .order_by(DailyPrice::date.desc())
+        .value(DailyPrice::date)
+        .await
 }
 
 /// Reads a date with a Minguo year, such as `1151202` for 2026-12-02.

@@ -27,7 +27,7 @@ fn decimal(text: &str) -> Decimal {
 }
 
 fn cost(price: &str, quantity: i64) -> i64 {
-    Charges::new(Side::Buy, StockKind::Common, &decimal(price), quantity).cost()
+    Charges::taiwan(Side::Buy, StockKind::Common, &decimal(price), quantity).cost()
 }
 
 fn form(stock: &Stock, side: &str, price: &str, quantity: &str) -> [(&'static str, String); 4] {
@@ -158,7 +158,7 @@ async fn a_board_lot_sell_takes_the_best_bid_at_once(app: Application) -> larave
     assert_eq!(order.filled_price, Some(decimal("100.00")));
 
     user.refresh().await?;
-    let proceeds = Charges::new(Side::Sell, StockKind::Common, &decimal("100"), 1_000).proceeds();
+    let proceeds = Charges::taiwan(Side::Sell, StockKind::Common, &decimal("100"), 1_000).proceeds();
     assert_eq!(user.cash, 1_000_000 + proceeds);
     app.assert_database_count("holdings", 0).await;
 
@@ -235,7 +235,7 @@ async fn orders_placed_before_the_open_trade_from_the_first_minute(app: Applicat
         )
         .prevent_stray_requests();
 
-    let proceeds = Charges::new(Side::Sell, StockKind::Common, &decimal("102"), 1_000).proceeds();
+    let proceeds = Charges::taiwan(Side::Sell, StockKind::Common, &decimal("102"), 1_000).proceeds();
 
     app.get("/dashboard")
         .acting_as(&user)

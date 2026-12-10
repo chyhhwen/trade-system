@@ -7,17 +7,19 @@ use laravel::numeric::Decimal;
 use laravel::time::civil::Date;
 
 use crate::actions::quotes::{self, Candle, Quote};
-use crate::models::{Charges, DailyPrice, Holding, Order, OrderStatus, Side, Stock, User};
+use crate::models::{DailyPrice, Holding, Market, Order, OrderStatus, Side, Stock, User};
 
 /// Cancels an order while its session still takes orders, as [`Order::next_trade_date`] decides, and returns whether
 /// it did. With live quotes, follow the order first, so that trades it has already made aren't undone.
 pub async fn cancel(order: &Order) -> laravel::Result<bool> {
+    let market = Stock::find_or_fail(order.stock_id).await?.market;
+
     db::transaction(async |_| {
         let user = User::lock(order.user_id).await?;
 
         let order = Order::query()
             .filter(Order::id.eq(order.id) & Order::pending())
-            .filter(Order::trade_date.ge(Order::next_trade_date()?))
+            .filter(Order::trade_date.ge(Order::next_trade_date(market)?))
             .first()
             .await?;
 
@@ -25,29 +27,59 @@ pub async fn cancel(order: &Order) -> laravel::Result<bool> {
             return Ok(false);
         };
 
-        close(user, order, OrderStatus::Cancelled, None).await?;
+        close(user, order, market, OrderStatus::Cancelled, None).await?;
 
         Ok(true)
     })
     .await
 }
 
-/// Fills or expires every order that was waiting for `date`'s prices, and returns how many there were.
-pub async fn settle(date: Date) -> laravel::Result<usize> {
+/// Cancels every waiting order for `stock`, as when a split leaves their prices and share counts meaningless.
+pub async fn cancel_all(stock: &Stock) -> laravel::Result<()> {
     let orders = Order::query()
-        .filter(Order::pending() & Order::trade_date.le(date))
+        .filter(Order::pending() & Order::stock_id.eq(stock.id))
         .order_by(Order::id)
         .get()
         .await?;
 
     for order in &orders {
-        settle_one(order, date).await?;
+        db::transaction(async |_| {
+            let user = User::lock(order.user_id).await?;
+
+            let order = Order::query()
+                .filter(Order::id.eq(order.id) & Order::pending())
+                .first()
+                .await?;
+
+            match order {
+                Some(order) => close(user, order, stock.market, OrderStatus::Cancelled, None).await,
+                None => Ok(()),
+            }
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Fills or expires every order for `market`'s stocks that was waiting for `date`'s prices, and returns how many there
+/// were.
+pub async fn settle(market: Market, date: Date) -> laravel::Result<usize> {
+    let orders = Order::query()
+        .filter(Order::pending() & Order::trade_date.le(date))
+        .has_where(Order::stock, Stock::market.eq(market))
+        .order_by(Order::id)
+        .get()
+        .await?;
+
+    for order in &orders {
+        settle_one(order, market, date).await?;
     }
 
     Ok(orders.len())
 }
 
-async fn settle_one(order: &Order, date: Date) -> laravel::Result<()> {
+async fn settle_one(order: &Order, market: Market, date: Date) -> laravel::Result<()> {
     db::transaction(async |_| {
         let user = User::lock(order.user_id).await?;
 
@@ -61,26 +93,26 @@ async fn settle_one(order: &Order, date: Date) -> laravel::Result<()> {
         };
 
         let day = DailyPrice::first_where(DailyPrice::stock_id.eq(order.stock_id) & DailyPrice::date.eq(date)).await?;
-        let placed_during_session = order.placed_during(date)?;
+        let placed_during_session = order.placed_during(market, date)?;
 
         let price = day.and_then(|day| {
             if placed_during_session {
-                order.closing_fill_price(&day)
+                order.closing_fill_price(&day, market)
             } else {
-                order.fill_price(&day)
+                order.fill_price(&day, market)
             }
         });
 
         match price {
             Some(price) => fill(user, order, price, date).await.map(drop),
-            None => close(user, order, OrderStatus::Expired, Some(date)).await,
+            None => close(user, order, market, OrderStatus::Expired, Some(date)).await,
         }
     })
     .await
 }
 
-/// Fills or expires `user`'s waiting orders whose sessions have opened, with each session's live trades so far, and
-/// returns how many it settled. A stock whose trades can't be fetched leaves its orders waiting.
+/// Fills or expires `user`'s waiting orders for Taiwanese stocks whose sessions have opened, with each session's live
+/// trades so far, and returns how many it settled. A stock whose trades can't be fetched leaves its orders waiting.
 pub async fn follow(user: &User) -> laravel::Result<usize> {
     if !quotes::enabled() {
         return Ok(0);
@@ -88,8 +120,16 @@ pub async fn follow(user: &User) -> laravel::Result<usize> {
 
     let mut opened = Vec::new();
 
-    for order in user.orders().filter(Order::pending()).order_by(Order::id).get().await? {
-        if order.session_has_opened()? {
+    let orders = user
+        .orders()
+        .filter(Order::pending())
+        .has_where(Order::stock, Stock::market.eq(Market::Tw))
+        .order_by(Order::id)
+        .get()
+        .await?;
+
+    for order in orders {
+        if order.session_has_opened(Market::Tw)? {
             opened.push(order);
         }
     }
@@ -106,6 +146,7 @@ pub async fn follow_session(date: Date) -> laravel::Result<usize> {
 
     let orders = Order::query()
         .filter(Order::pending() & Order::trade_date.eq(date))
+        .has_where(Order::stock, Stock::market.eq(Market::Tw))
         .order_by(Order::id)
         .get()
         .await?;
@@ -113,10 +154,16 @@ pub async fn follow_session(date: Date) -> laravel::Result<usize> {
     follow_all(orders).await
 }
 
-/// Settles `order` with its session's live trades so far, if it's waiting and the session has opened. Returns `false`
-/// when the trades couldn't be fetched, so whether the order has filled isn't known.
+/// Settles `order` with its session's live trades so far, if it's waiting for a Taiwanese stock and the session has
+/// opened. Returns `false` when the trades couldn't be fetched, so whether the order has filled isn't known.
 pub async fn follow_one(order: &Order) -> laravel::Result<bool> {
-    if !quotes::enabled() || order.status != OrderStatus::Pending || !order.session_has_opened()? {
+    if !quotes::enabled() || order.status != OrderStatus::Pending {
+        return Ok(true);
+    }
+
+    let market = Stock::find_or_fail(order.stock_id).await?.market;
+
+    if market != Market::Tw || !order.session_has_opened(market)? {
         return Ok(true);
     }
 
@@ -207,7 +254,7 @@ async fn settle_live(order: &Order, quote: &Quote, candles: &[Candle]) -> larave
 
         match order.intraday_fill_price(quote, candles) {
             Some(price) => fill(user, order, price, quote.date).await.map(|_| true),
-            None if quote.is_close => close(user, order, OrderStatus::Expired, Some(quote.date))
+            None if quote.is_close => close(user, order, Market::Tw, OrderStatus::Expired, Some(quote.date))
                 .await
                 .map(|_| true),
             None => Ok(false),
@@ -220,7 +267,7 @@ async fn settle_live(order: &Order, quote: &Quote, candles: &[Candle]) -> larave
 /// lock.
 pub async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) -> laravel::Result<Order> {
     let stock = Stock::find_or_fail(order.stock_id).await?;
-    let charges = Charges::new(order.side, stock.kind, &price, order.quantity);
+    let charges = stock.charges(order.side, &price, order.quantity);
     let held = Holding::user_id.eq(user.id) & Holding::stock_id.eq(stock.id);
 
     match order.side {
@@ -236,7 +283,7 @@ pub async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) 
             .await?;
 
             update!(holding { quantity += order.quantity, cost += charges.cost() }).await?;
-            update!(user { cash += order.reserved - charges.cost() }).await?;
+            user.add_cash(stock.market, order.reserved - charges.cost()).await?;
         }
         Side::Sell => {
             let mut holding = Holding::query().filter(held).first_or_fail().await?;
@@ -249,7 +296,7 @@ pub async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) 
                 update!(holding { quantity -= order.quantity, cost -= cost }).await?;
             }
 
-            update!(user { cash += charges.proceeds() }).await?;
+            user.add_cash(stock.market, charges.proceeds()).await?;
         }
     }
 
@@ -267,9 +314,15 @@ pub async fn fill(mut user: User, mut order: Order, price: Decimal, date: Date) 
     Ok(order)
 }
 
-/// Ends an order that didn't fill and gives back the cash it held.
-async fn close(mut user: User, mut order: Order, status: OrderStatus, settled_on: Option<Date>) -> laravel::Result<()> {
-    update!(user { cash += order.reserved }).await?;
+/// Ends an order for one of `market`'s stocks that didn't fill, and gives back the cash it held.
+async fn close(
+    mut user: User,
+    mut order: Order,
+    market: Market,
+    status: OrderStatus,
+    settled_on: Option<Date>,
+) -> laravel::Result<()> {
+    user.add_cash(market, order.reserved).await?;
     update!(order {
         status,
         reserved: 0,

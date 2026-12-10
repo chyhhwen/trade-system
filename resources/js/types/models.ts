@@ -11,7 +11,7 @@ export interface DailyPrice {
     volume: number;
 }
 
-/** A day from 富果's history in live mode, shaped like a `DailyPrice`. */
+/** A day from 富果's history in live mode, or Massive's for a US stock, shaped like a `DailyPrice`. */
 export interface Day {
     date: string;
     open: string;
@@ -40,11 +40,15 @@ export interface Intraday {
 
 export type StockKind = 'common' | 'etf';
 
+/** Where a stock trades. Money for a Taiwanese stock counts whole NT dollars, and for a US one cents. */
+export type Market = 'tw' | 'us';
+
 export interface Stock {
     id: number;
     code: string;
     name: string;
     kind: StockKind;
+    market: Market;
 }
 
 /** A price in the order book and the shares waiting at it. */

@@ -1,5 +1,5 @@
 use app::actions::orders;
-use app::models::{Charges, DailyPrice, Holding, Order, OrderStatus, Side, Stock, StockKind, User};
+use app::models::{Charges, DailyPrice, Holding, Market, Order, OrderStatus, Side, Stock, StockKind, User};
 use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::testing::prelude::*;
@@ -32,7 +32,7 @@ async fn a_buy_order_fills_at_the_open_when_that_is_cheaper_than_the_limit(_app:
     })
     .await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Filled);
@@ -69,7 +69,7 @@ async fn orders_fill_at_their_limit_when_the_price_only_reached_it_later(_app: A
     })
     .await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     buy.refresh().await?;
     sell.refresh().await?;
@@ -92,8 +92,8 @@ async fn an_order_the_price_never_reached_expires_and_returns_its_cash(_app: App
     })
     .await?;
 
-    orders::settle(TODAY).await?;
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     user.refresh().await?;
@@ -108,7 +108,7 @@ async fn an_order_the_price_never_reached_expires_and_returns_its_cash(_app: App
 async fn an_order_expires_when_its_stock_did_not_trade(_app: Application) -> laravel::Result<()> {
     let mut order = create!(Order::factory() { trade_date: TODAY }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Expired);
@@ -121,7 +121,7 @@ async fn an_order_for_a_later_session_waits(_app: Application) -> laravel::Resul
     let stock = traded_stock().await?;
     let mut order = create!(Order::factory() { stock: &stock, trade_date: date(2026, 12, 3) }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Pending);
@@ -134,7 +134,7 @@ async fn an_order_for_a_holiday_settles_with_the_next_prices(_app: Application) 
     let stock = traded_stock().await?;
     let mut order = create!(Order::factory() { stock: &stock, trade_date: date(2026, 11, 30) }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Filled);
@@ -162,7 +162,7 @@ async fn selling_pays_the_proceeds_and_leaves_the_remaining_shares_at_cost(_app:
     })
     .await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     user.refresh().await?;
     holding.refresh().await?;
@@ -178,7 +178,7 @@ async fn selling_every_share_removes_the_holding(app: Application) -> laravel::R
     let holding = create!(Holding::factory() { stock: &stock, quantity: 1_000 }).await?;
     create!(Order::factory().sell() { user_id: holding.user_id, stock: &stock, trade_date: TODAY }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     app.assert_model_missing(&holding).await;
 
@@ -191,7 +191,7 @@ async fn buying_more_of_a_stock_adds_to_the_holding(_app: Application) -> larave
     let mut holding = create!(Holding::factory() { stock: &stock, quantity: 2_000, cost: 190_000 }).await?;
     create!(Order::factory() { user_id: holding.user_id, stock: &stock, trade_date: TODAY }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     holding.refresh().await?;
     assert_eq!((holding.quantity, holding.cost), (3_000, 290_142));
@@ -214,7 +214,7 @@ async fn nobody_can_buy_a_stock_locked_at_its_upper_limit(_app: Application) -> 
     .await?;
     let mut order = create!(Order::factory() { stock: &stock, price: decimal("110"), trade_date: TODAY }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Expired);
@@ -228,7 +228,7 @@ async fn an_order_bigger_than_the_days_volume_does_not_fill(_app: Application) -
     create!(DailyPrice::factory() { stock: &stock, date: TODAY, volume: 999 }).await?;
     let mut order = create!(Order::factory() { stock: &stock, trade_date: TODAY }).await?;
 
-    orders::settle(TODAY).await?;
+    orders::settle(Market::Tw, TODAY).await?;
 
     order.refresh().await?;
     assert_eq!(order.status, OrderStatus::Expired);
@@ -239,7 +239,7 @@ async fn an_order_bigger_than_the_days_volume_does_not_fill(_app: Application) -
 #[test]
 fn charges_follow_the_exchanges_rates() {
     let charges =
-        |side, kind, price: &str, quantity| Charges::new(side, kind, &price.parse::<Decimal>().unwrap(), quantity);
+        |side, kind, price: &str, quantity| Charges::taiwan(side, kind, &price.parse::<Decimal>().unwrap(), quantity);
 
     let buy = charges(Side::Buy, StockKind::Common, "600", 1_000);
     assert_eq!((buy.amount, buy.fee, buy.tax, buy.cost()), (600_000, 855, 0, 600_855));

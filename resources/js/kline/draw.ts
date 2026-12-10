@@ -1,4 +1,5 @@
-import { formatPrice, formatWhole } from '../format';
+import { formatPrice, volumes } from '../format';
+import type { Market } from '../types/models';
 import type { Bar, Timeframe } from './bars';
 
 export interface Theme {
@@ -38,6 +39,11 @@ export interface Range {
     high: number;
 }
 
+/** The top of the volume scale, in the market's units. */
+export function volumeLabel(shares: number, market: Market) {
+    return `${volumes[market].format(shares)} ${volumes[market].unit}`;
+}
+
 export interface Scene {
     width: number;
     height: number;
@@ -46,6 +52,7 @@ export interface Scene {
     view: View;
     prices: Range;
     volumeMax: number;
+    market: Market;
     cursor: { index: number; y: number | null } | null;
     timeframe: Timeframe;
     theme: Theme;
@@ -282,7 +289,7 @@ export function draw(ctx: CanvasRenderingContext2D, scene: Scene, layout: Layout
     ctx.moveTo(layout.plotLeft, crisp(layout.volumeBottom));
     ctx.lineTo(layout.plotRight, crisp(layout.volumeBottom));
     ctx.stroke();
-    ctx.fillText(`${formatWhole(Math.round(scene.volumeMax / 1000))} 張`, layout.plotRight + 8, layout.volumeTop + 6);
+    ctx.fillText(volumeLabel(scene.volumeMax, scene.market), layout.plotRight + 8, layout.volumeTop + 6);
 
     ctx.save();
     ctx.beginPath();

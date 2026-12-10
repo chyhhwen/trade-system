@@ -1,5 +1,4 @@
 use laravel::model::{BelongsTo, Faker, IntoCreate, create, factory, model};
-use laravel::numeric::Decimal;
 use laravel::time::Timestamp;
 
 use crate::models::{Stock, User};
@@ -21,12 +20,12 @@ pub struct Holding {
 }
 
 impl Holding {
-    /// What the shares are worth at the latest close, once `stock.latest_price` is loaded.
+    /// What the shares are worth at the latest close in their market's money, once `stock.latest_price` is loaded.
     pub fn value(&self) -> i64 {
         self.stock
             .latest_price
             .as_ref()
-            .and_then(|price| (&price.close * Decimal::from(self.quantity)).to_i64())
+            .map(|price| self.stock.market.value(&price.close, self.quantity))
             .unwrap_or(self.cost)
     }
 }

@@ -1,6 +1,6 @@
 use laravel::db;
 use laravel::inertia::{self, Page, props};
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -8,7 +8,9 @@ use serde::Serialize;
 
 use crate::actions;
 use crate::actions::quotes::Quote;
-use crate::models::{Charges, Order, OrderPolicy, OrderStatus, Side, Stock, User};
+use crate::actions::us_prices;
+use crate::http::handlers::MarketQuery;
+use crate::models::{Charges, Market, Order, OrderPolicy, OrderStatus, Side, Stock, User};
 
 #[laravel::input(fills = Order)]
 #[validate(authenticated)]
@@ -21,7 +23,7 @@ pub struct NewOrder {
     #[validate(
         required.message("請輸入價格。"),
         min_value(0.01).message("價格要大於 0。"),
-        max_value(99_999).message("價格太高了。"),
+        max_value(999_999.99).message("價格太高了。"),
         decimal(0, 2).message("價格最多兩位小數。"),
         invalid = "價格要是數字。",
     )]
@@ -36,26 +38,36 @@ pub struct NewOrder {
 }
 
 impl NewOrder {
-    /// Checks the order against the exchange's rules and what the user has, and returns its charges at the limit price.
-    pub async fn check(&self, user: &User) -> laravel::Result<Charges> {
-        let stock = Stock::find_or_fail(self.stock_id).await?;
-        let tick = stock.kind.tick(&self.price);
+    pub async fn stock(&self) -> laravel::Result<Stock> {
+        Stock::find_or_fail(self.stock_id).await
+    }
+
+    /// Checks the order for `stock` against its exchange's rules and what the user has, and returns its charges at the
+    /// limit price.
+    pub async fn check(&self, user: &User, stock: &Stock) -> laravel::Result<Charges> {
+        if stock.market == Market::Us && !us_prices::enabled() {
+            invalid!(quantity => "美股交易沒有開啟。");
+        }
+
+        let tick = stock.tick(&self.price);
 
         if !(&self.price / &tick).is_integer() {
             invalid!(price => format!("這個價位的價格要是 {tick} 元的倍數。"));
         }
 
-        if self.quantity > 1_000 && self.quantity % 1_000 != 0 {
+        if stock.market == Market::Tw && self.quantity > 1_000 && self.quantity % 1_000 != 0 {
             invalid!(quantity => "超過 1,000 股時要是 1,000 的倍數，零股請另外下單。");
         }
 
-        let charges = Charges::new(self.side, stock.kind, &self.price, self.quantity);
+        let charges = stock.charges(self.side, &self.price, self.quantity);
+        let cost = charges.cost();
 
         match self.side {
-            Side::Buy if charges.cost() > user.cash => {
-                invalid!(quantity => format!("現金不足，含手續費需要 {} 元。", charges.cost()))
-            }
-            Side::Sell if self.quantity > user.sellable(&stock).await? => {
+            Side::Buy if cost > user.cash_for(stock.market) => match stock.market {
+                Market::Tw => invalid!(quantity => format!("現金不足，含手續費需要 {cost} 元。")),
+                Market::Us => invalid!(quantity => format!("現金不足，需要 {}.{:02} 美元。", cost / 100, cost % 100)),
+            },
+            Side::Sell if self.quantity > user.sellable(stock).await? => {
                 invalid!(quantity => "可以賣的股數不足。")
             }
             _ => Ok(charges),
@@ -63,40 +75,47 @@ impl NewOrder {
     }
 }
 
-pub async fn index(user: Authenticated<User>) -> laravel::Result<Page> {
-    actions::orders::follow(&user).await?;
+pub async fn index(user: Authenticated<User>, Query(query): Query<MarketQuery>) -> laravel::Result<Page> {
+    let market = query.market();
+
+    if market == Market::Tw {
+        actions::orders::follow(&user).await?;
+    }
 
     let orders = user
         .orders()
+        .has_where(Order::stock, Stock::market.eq(market))
         .with(Order::stock)
         .order_by(Order::id.desc())
         .paginate(50)
-        .await?;
+        .await?
+        .with_query_string();
 
     Ok(inertia::render(
         "orders/Index",
-        props! { orders, tradeDate => Order::next_trade_date()? },
+        props! { market, orders, tradeDate => Order::next_trade_date(market)? },
     ))
 }
 
 pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> laravel::Result<Redirect> {
-    let quote = live_quote(&form).await?;
+    let stock = form.stock().await?;
+    let quote = live_quote(&form, &stock).await?;
 
     let order = db::transaction(async |_| {
         let mut user = User::lock(user.id).await?;
-        let charges = form.check(&user).await?;
+        let charges = form.check(&user, &stock).await?;
 
         let reserved = match form.side {
             Side::Buy => charges.cost(),
             Side::Sell => 0,
         };
 
-        update!(user { cash -= reserved }).await?;
+        user.add_cash(stock.market, -reserved).await?;
 
         let order = create!(Order {
             user: &user,
             reserved,
-            trade_date: Order::next_trade_date()?,
+            trade_date: Order::next_trade_date(stock.market)?,
             ..form.clone()
         })
         .await?;
@@ -114,7 +133,8 @@ pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> l
 
     let toast = match &order.filled_price {
         Some(price) => format!("已成交，成交價 {} 元。", price.with_scale(2)),
-        None if actions::quotes::enabled() && order.session_has_opened()? => {
+        None if stock.market == Market::Us => format!("委託已送出，美東時間 {} 開盤後生效。", order.trade_date),
+        None if actions::quotes::enabled() && order.session_has_opened(Market::Tw)? => {
             "委託已送出，價格到了就會成交。".to_owned()
         }
         None => format!("委託已送出，{} 開盤後生效。", order.trade_date),
@@ -125,15 +145,18 @@ pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> l
     Ok(redirect!(index))
 }
 
-/// The quote a new order meets at once while board lots match as they come. Without one, the order waits for the
-/// trades after it, as odd lots always do: their market matches once a minute.
-async fn live_quote(form: &NewOrder) -> laravel::Result<Option<Quote>> {
-    if !actions::quotes::enabled() || form.quantity < 1_000 || !Order::market_is_matching()? {
+/// The quote a new order for a Taiwanese stock meets at once while board lots match as they come. Without one, the
+/// order waits for the trades after it, as odd lots always do: their market matches once a minute.
+async fn live_quote(form: &NewOrder, stock: &Stock) -> laravel::Result<Option<Quote>> {
+    if stock.market != Market::Tw
+        || !actions::quotes::enabled()
+        || form.quantity < 1_000
+        || !Order::market_is_matching()?
+    {
         return Ok(None);
     }
 
-    let stock = Stock::find_or_fail(form.stock_id).await?;
-    let today = laravel::now().in_tz("Asia/Taipei")?.date();
+    let today = Market::Tw.today()?;
 
     match actions::quotes::quote(&stock.code, false).await {
         Ok(quote) if quote.date == today && !quote.is_close => Ok(Some(quote)),

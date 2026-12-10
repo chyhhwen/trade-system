@@ -3,6 +3,7 @@ import { type Ref, useEffect, useEffectEvent, useId, useImperativeHandle, useRef
 import type { Bar, Timeframe } from '../kline/bars';
 import { KLine } from '../kline/chart';
 import type { Average } from '../kline/draw';
+import type { Market } from '../types/models';
 import { ChevronRightIcon } from './icons';
 
 export interface KLineHandle {
@@ -13,6 +14,8 @@ interface Props {
     bars: Bar[];
     averages: Average[];
     timeframe: Timeframe;
+    /** Decides the volume scale's units. */
+    market: Market;
     /** Names the chart for assistive technology. */
     label: string;
     /** Fades the chart while other bars load in its place. */
@@ -22,7 +25,16 @@ interface Props {
 }
 
 /** The candles on a canvas. The readout and the table say in words what it draws. */
-export default function KLineChart({ bars, averages, timeframe, label, dimmed = false, onCursorChange, ref }: Props) {
+export default function KLineChart({
+    bars,
+    averages,
+    timeframe,
+    market,
+    label,
+    dimmed = false,
+    onCursorChange,
+    ref,
+}: Props) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const chart = useRef<KLine>(null);
     const [away, setAway] = useState(false);
@@ -43,8 +55,8 @@ export default function KLineChart({ bars, averages, timeframe, label, dimmed = 
     }, []);
 
     useEffect(() => {
-        chart.current?.setData({ bars, averages, timeframe });
-    }, [bars, averages, timeframe]);
+        chart.current?.setData({ bars, averages, timeframe, market });
+    }, [bars, averages, timeframe, market]);
 
     useImperativeHandle(ref, () => ({ zoom: (factor) => chart.current?.zoomBy(factor) }), []);
 

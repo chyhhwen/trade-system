@@ -1,6 +1,6 @@
 import { Link } from '@inertiajs/react';
 
-import { formatPrice, formatWhole } from '../format';
+import { formatMoney, formatPrice, formatWhole } from '../format';
 import type { Order } from '../types/models';
 import { buttonClass, table } from '../ui';
 
@@ -96,7 +96,7 @@ export default function OrderTable({ orders, tradeDate }: Props) {
                                     {order.filled_price ? formatPrice(order.filled_price) : '–'}
                                 </td>
                                 <td className={`${table.td} hidden text-right md:table-cell`}>
-                                    {order.filled_price ? formatWhole(order.fee + order.tax) : '–'}
+                                    {order.filled_price ? formatMoney(order.fee + order.tax, order.stock.market) : '–'}
                                 </td>
                             </tr>
                         );

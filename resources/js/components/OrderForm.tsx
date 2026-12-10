@@ -1,8 +1,8 @@
 import { Form, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
-import { fieldPrice, formatPrice, formatWhole } from '../format';
-import type { OrderPreview, Side, Stock, StockKind } from '../types/models';
+import { currencies, fieldPrice, formatMoney, formatPrice, formatWhole } from '../format';
+import type { Market, OrderPreview, Side, Stock } from '../types/models';
 import { buttonClass } from '../ui';
 import { MinusIcon, PlusIcon } from './icons';
 import SegmentedControl from './SegmentedControl';
@@ -26,11 +26,20 @@ const sides = [
 const LOT = 1000;
 const MAX_SHARES = 499_000;
 
+/** What the quantity steps by: a board lot in Taiwan, and a share in the US, where any number trades. */
+const steps: Record<Market, { shares: number; labels: [string, string] }> = {
+    tw: { shares: LOT, labels: ['少 1 張', '多 1 張'] },
+    us: { shares: 1, labels: ['少 1 股', '多 1 股'] },
+};
+
 export default function OrderForm({ stock, price, onPriceChange, cash, sellable }: Props) {
+    const { market } = stock;
+    const step = steps[market];
+    const currency = currencies[market];
     const [preview, setPreview] = useState<OrderPreview>();
     const [returned, setReturned] = useState(false);
     const [side, setSide] = useState<Side>('buy');
-    const [quantity, setQuantity] = useState(String(LOT));
+    const [quantity, setQuantity] = useState(String(step.shares));
     const editor = useRef<HTMLDivElement>(null);
 
     // Coming back from the confirmation puts focus where it left.
@@ -41,12 +50,12 @@ export default function OrderForm({ stock, price, onPriceChange, cash, sellable 
     }, [returned, preview]);
 
     const shares = /^\d+$/.test(quantity.trim()) ? Number(quantity) : null;
-    const charges = estimate(stock.kind, side, price, quantity);
+    const charges = estimate(stock, side, price, quantity);
     // The server says the same when the order is checked, but it helps to see it before.
     const short =
         side === 'buy' ? charges !== undefined && charges.amount + charges.fee > cash : (shares ?? 0) > sellable;
     const lots =
-        shares === null || shares === 0
+        shares === null || shares === 0 || market === 'us'
             ? null
             : shares < LOT
               ? '零股'
@@ -78,7 +87,7 @@ export default function OrderForm({ stock, price, onPriceChange, cash, sellable 
                             />
                             {errors.side && <p className="text-[0.8125rem] text-danger">{errors.side}</p>}
                             <TextField
-                                label="限價（元）"
+                                label={`限價（${currency}）`}
                                 name="price"
                                 inputMode="decimal"
                                 autoComplete="off"
@@ -89,14 +98,14 @@ export default function OrderForm({ stock, price, onPriceChange, cash, sellable 
                                 after={
                                     <Stepper
                                         labels={['降一檔', '升一檔']}
-                                        down={stepPrice(stock.kind, price, -1)}
-                                        up={stepPrice(stock.kind, price, 1)}
+                                        down={stepPrice(stock, price, -1)}
+                                        up={stepPrice(stock, price, 1)}
                                         onStep={onPriceChange}
                                     />
                                 }
                             />
                             <TextField
-                                label="股數（1 張 = 1,000 股）"
+                                label={market === 'us' ? '股數' : '股數（1 張 = 1,000 股）'}
                                 name="quantity"
                                 inputMode="numeric"
                                 autoComplete="off"
@@ -106,16 +115,20 @@ export default function OrderForm({ stock, price, onPriceChange, cash, sellable 
                                 error={errors.quantity}
                                 after={
                                     <Stepper
-                                        labels={['少 1 張', '多 1 張']}
+                                        labels={step.labels}
                                         down={
-                                            shares !== null && shares > LOT
-                                                ? String(Math.ceil(shares / LOT) * LOT - LOT)
+                                            shares !== null && shares > step.shares
+                                                ? String(Math.ceil(shares / step.shares) * step.shares - step.shares)
                                                 : null
                                         }
                                         up={
                                             shares === null || shares < MAX_SHARES
                                                 ? String(
-                                                      Math.min(Math.floor((shares ?? 0) / LOT) * LOT + LOT, MAX_SHARES),
+                                                      Math.min(
+                                                          Math.floor((shares ?? 0) / step.shares) * step.shares +
+                                                              step.shares,
+                                                          MAX_SHARES,
+                                                      ),
                                                   )
                                                 : null
                                         }
@@ -130,10 +143,10 @@ export default function OrderForm({ stock, price, onPriceChange, cash, sellable 
                                     {lots}
                                 </p>
                             )}
-                            <Estimate side={side} charges={charges} />
+                            <Estimate side={side} charges={charges} market={market} />
                             <p className={`text-[0.8125rem] ${short ? 'text-danger' : 'text-secondary'}`}>
                                 {side === 'buy'
-                                    ? `可用現金 ${formatWhole(cash)} 元${short ? '，不夠支付' : ''}`
+                                    ? `可用現金 ${formatMoney(cash, market)} ${currency}${short ? '，不夠支付' : ''}`
                                     : `可賣 ${formatWhole(sellable)} 股${short ? '，不夠賣出' : ''}`}
                             </p>
                             <SubmitButton processing={processing} tone={side}>
@@ -185,11 +198,15 @@ function Stepper({ labels, down, up, onStep }: StepperProps) {
     );
 }
 
-/** The exchange's price step at `cents`, as `StockKind::tick` in src/models/stock.rs works it out. */
-function tick(kind: StockKind, cents: number) {
+/** The exchange's price step at `cents`, as `Stock::tick` in src/models/stock.rs works it out. */
+function tick(stock: Stock, cents: number) {
     const dollars = Math.floor(cents / 100);
 
-    if (kind === 'etf') {
+    if (stock.market === 'us') {
+        return 1;
+    }
+
+    if (stock.kind === 'etf') {
         return dollars < 50 ? 1 : 5;
     }
 
@@ -203,7 +220,7 @@ function toCents(price: string) {
 }
 
 /** The next price a step up or down the exchange's ticks, or `null` when there isn't one. */
-function stepPrice(kind: StockKind, price: string, direction: 1 | -1) {
+function stepPrice(stock: Stock, price: string, direction: 1 | -1) {
     const cents = toCents(price);
 
     if (cents === null) {
@@ -211,13 +228,13 @@ function stepPrice(kind: StockKind, price: string, direction: 1 | -1) {
     }
 
     if (direction > 0) {
-        const step = tick(kind, cents);
+        const step = tick(stock, cents);
 
         return fieldPrice((Math.floor(cents / step) * step + step) / 100);
     }
 
     // Below a boundary the smaller step applies, so 10.00 steps down to 9.99.
-    const step = tick(kind, Math.max(cents - 1, 0));
+    const step = tick(stock, Math.max(cents - 1, 0));
     const next = Math.ceil(cents / step) * step - step;
 
     return next > 0 ? fieldPrice(next / 100) : null;
@@ -230,15 +247,19 @@ interface Charges {
 }
 
 /**
- * Works out the charges as `Charges::new` in src/models/order.rs does, so the estimate matches the confirmation, or
- * nothing while the form doesn't hold a price and a quantity.
+ * Works out the charges in the market's money as `Stock::charges` in src/models/stock.rs does, so the estimate matches
+ * the confirmation, or nothing while the form doesn't hold a price and a quantity.
  */
-function estimate(kind: StockKind, side: Side, price: string, quantity: string): Charges | undefined {
+function estimate(stock: Stock, side: Side, price: string, quantity: string): Charges | undefined {
     const cents = toCents(price);
     const shares = /^\d+$/.test(quantity.trim()) ? Number(quantity) : 0;
 
     if (cents === null || shares === 0) {
         return undefined;
+    }
+
+    if (stock.market === 'us') {
+        return { amount: cents * shares, fee: 0, tax: 0 };
     }
 
     // Counting in hundredths of a dollar keeps the sums exact.
@@ -247,11 +268,11 @@ function estimate(kind: StockKind, side: Side, price: string, quantity: string):
     return {
         amount,
         fee: Math.max(Math.floor((amount * 1425) / 1_000_000), shares < LOT ? 1 : 20),
-        tax: side === 'sell' ? Math.floor((amount * (kind === 'etf' ? 1 : 3)) / 1000) : 0,
+        tax: side === 'sell' ? Math.floor((amount * (stock.kind === 'etf' ? 1 : 3)) / 1000) : 0,
     };
 }
 
-function Estimate({ side, charges }: { side: Side; charges?: Charges }) {
+function Estimate({ side, charges, market }: { side: Side; charges?: Charges; market: Market }) {
     const isBuy = side === 'buy';
 
     return (
@@ -260,15 +281,17 @@ function Estimate({ side, charges }: { side: Side; charges?: Charges }) {
                 <span className="text-[0.8125rem] text-secondary">{isBuy ? '預估支付' : '預估收入'}</span>
                 <span className="text-lg font-semibold tabular-nums">
                     {charges
-                        ? `${formatWhole(isBuy ? charges.amount + charges.fee : charges.amount - charges.fee - charges.tax)} 元`
+                        ? `${formatMoney(isBuy ? charges.amount + charges.fee : charges.amount - charges.fee - charges.tax, market)} ${currencies[market]}`
                         : '–'}
                 </span>
             </div>
             {charges && (
                 <p className="text-xs text-secondary">
-                    {isBuy
-                        ? `含手續費 ${formatWhole(charges.fee)} 元`
-                        : `已扣手續費 ${formatWhole(charges.fee)} 元、證交稅 ${formatWhole(charges.tax)} 元`}
+                    {market === 'us'
+                        ? '美股免手續費，也沒有證交稅'
+                        : isBuy
+                          ? `含手續費 ${formatWhole(charges.fee)} 元`
+                          : `已扣手續費 ${formatWhole(charges.fee)} 元、證交稅 ${formatWhole(charges.tax)} 元`}
                 </p>
             )}
         </div>
@@ -286,18 +309,21 @@ function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
     const heading = useRef<HTMLHeadingElement>(null);
     const { amount, fee, tax } = preview;
     const isBuy = preview.side === 'buy';
+    const isUs = stock.market === 'us';
+    const currency = currencies[stock.market];
+    const money = (value: number) => `${formatMoney(value, stock.market)} ${currency}`;
 
     useEffect(() => heading.current?.focus(), []);
 
     const rows = [
         ['股票', `${stock.name} ${stock.code}`],
         ['買賣', isBuy ? '買進' : '賣出'],
-        ['限價', `${formatPrice(preview.price)} 元`],
+        ['限價', `${formatPrice(preview.price)} ${currency}`],
         ['股數', `${formatWhole(preview.quantity)} 股`],
-        ['金額', `${formatWhole(amount)} 元`],
-        ['手續費', `${formatWhole(fee)} 元`],
-        ['證交稅', `${formatWhole(tax)} 元`],
-        ['撮合日', preview.trade_date],
+        ['金額', money(amount)],
+        ['手續費', money(fee)],
+        ...(isUs ? [] : [['證交稅', money(tax)]]),
+        ['撮合日', isUs ? `${preview.trade_date}（美東時間）` : preview.trade_date],
     ];
     const total = isBuy ? ['最多支付', amount + fee] : ['最少收入', amount - fee - tax];
 
@@ -325,15 +351,15 @@ function OrderConfirmation({ stock, preview, onEdit }: ConfirmationProps) {
                             ))}
                             <div className="flex items-baseline justify-between gap-4 pt-3">
                                 <dt className="font-semibold">{total[0]}</dt>
-                                <dd className="text-right text-xl font-bold tabular-nums">
-                                    {formatWhole(Number(total[1]))} 元
-                                </dd>
+                                <dd className="text-right text-xl font-bold tabular-nums">{money(Number(total[1]))}</dd>
                             </div>
                         </dl>
                         <p className="text-[0.8125rem] leading-relaxed text-secondary">
-                            {live
-                                ? '盤中照即時行情撮合：價格對得上就馬上成交，不然先掛著，等成交價碰到限價再成交。零股每分鐘撮合一次，要等下一次。收盤還沒成交就失效，不會留到隔天。'
-                                : '收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'}
+                            {isUs
+                                ? '美股收盤後（台灣隔天早上）用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'
+                                : live
+                                  ? '盤中照即時行情撮合：價格對得上就馬上成交，不然先掛著，等成交價碰到限價再成交。零股每分鐘撮合一次，要等下一次。收盤還沒成交就失效，不會留到隔天。'
+                                  : '收盤後用當天的開盤、最高、最低價決定有沒有成交。沒成交就失效，不會留到隔天。'}
                         </p>
                         {Object.values(errors).map((message) => (
                             <p key={message} role="alert" className="text-[0.8125rem] text-danger">

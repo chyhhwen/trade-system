@@ -10,6 +10,8 @@ import {
     OrdersIcon,
     StarIcon,
 } from '../components/icons';
+import { marketUrl } from '../components/MarketSwitch';
+import type { Market } from '../types/models';
 
 interface Props {
     title: ReactNode;
@@ -19,6 +21,8 @@ interface Props {
     back?: { href: string; label: string };
     /** Sits beside the title, such as a watch button. */
     accessory?: ReactNode;
+    /** The market the page is about, which the links keep. */
+    market?: Market;
     children: ReactNode;
 }
 
@@ -29,11 +33,12 @@ const links = [
     { href: '/orders', label: '委託', icon: () => <OrdersIcon /> },
 ];
 
-export default function AppLayout({ title, subtitle, back, accessory, children }: Props) {
+export default function AppLayout({ title, subtitle, back, accessory, market = 'tw', children }: Props) {
     const { url, props } = usePage();
     const current = url.includes('watched=true')
         ? '/stocks?watched=true'
         : links.find((link) => url.startsWith(link.href))?.href;
+    const hrefFor = (href: string) => (market === 'us' ? marketUrl(href, market) : href);
 
     return (
         <div className="flex min-h-dvh flex-col">
@@ -47,7 +52,7 @@ export default function AppLayout({ title, subtitle, back, accessory, children }
                         {links.map((link) => (
                             <Link
                                 key={link.href}
-                                href={link.href}
+                                href={hrefFor(link.href)}
                                 aria-current={link.href === current ? 'page' : undefined}
                                 className="pressable rounded-full px-3.5 py-1.5 text-sm font-medium text-secondary hover:text-label aria-[current]:bg-fill aria-[current]:text-label"
                             >
@@ -117,6 +122,9 @@ export default function AppLayout({ title, subtitle, back, accessory, children }
                         </a>
                     </p>
                     {props.live && <p>即時行情與 K 線：富果行情 API，只限申請金鑰的人自己使用，不提供給其他人。</p>}
+                    {props.usMarket && (
+                        <p>美股股價與 K 線：Massive 免費方案的盤後資料，只限申請金鑰的人自己使用，不提供給其他人。</p>
+                    )}
                 </div>
             </footer>
 
@@ -128,7 +136,7 @@ export default function AppLayout({ title, subtitle, back, accessory, children }
                     {links.map(({ href, label, icon }) => (
                         <Link
                             key={href}
-                            href={href}
+                            href={hrefFor(href)}
                             aria-current={href === current ? 'page' : undefined}
                             className="pressable flex flex-col items-center gap-0.5 rounded-xl py-1 text-[0.6875rem] font-medium text-secondary aria-[current]:text-accent"
                         >

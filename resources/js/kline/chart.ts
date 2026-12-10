@@ -1,4 +1,5 @@
-import { formatPrice, formatWhole } from '../format';
+import { formatPrice } from '../format';
+import type { Market } from '../types/models';
 import type { Bar, Timeframe } from './bars';
 import {
     type Average,
@@ -13,6 +14,7 @@ import {
     offsetPlacing,
     positionAt,
     visibleRange,
+    volumeLabel,
 } from './draw';
 import { Decay, Spring, prefersReducedMotion, rubberband, unrubberband } from './motion';
 
@@ -20,6 +22,7 @@ export interface ChartData {
     bars: Bar[];
     averages: Average[];
     timeframe: Timeframe;
+    market: Market;
 }
 
 interface Listeners {
@@ -71,7 +74,7 @@ export class KLine {
     private width = 0;
     private height = 0;
     private layout: Layout = layoutFor(0, 0, 0);
-    private data: ChartData = { bars: [], averages: [], timeframe: 'D' };
+    private data: ChartData = { bars: [], averages: [], timeframe: 'D', market: 'tw' };
 
     private slot = 8;
     private offset = 0;
@@ -622,20 +625,19 @@ export class KLine {
 
     /** Sizes the price axis for the widest label, and fits the bars across until the user zooms. */
     private relayout() {
-        const { bars, timeframe } = this.data;
+        const { bars, timeframe, market } = this.data;
         let high = 0;
-        let volume = 0;
+        let volumeWidth = 0;
+
+        this.context.font = `500 11px ${this.theme.font}`;
 
         for (const bar of bars) {
             high = Math.max(high, bar.high);
-            volume = Math.max(volume, bar.volume);
+            // A compact volume such as 1.2億 can be narrower than a smaller one such as 8681.6萬.
+            volumeWidth = Math.max(volumeWidth, this.context.measureText(volumeLabel(bar.volume, market)).width);
         }
 
-        this.context.font = `500 11px ${this.theme.font}`;
-        const widest = Math.max(
-            this.context.measureText(formatPrice(high)).width,
-            this.context.measureText(`${formatWhole(Math.round(volume / 1000))} 張`).width,
-        );
+        const widest = Math.max(this.context.measureText(formatPrice(high)).width, volumeWidth);
         this.layout = layoutFor(this.width, this.height, Math.max(48, Math.ceil(widest) + 18));
 
         if (!this.zoomed) {
@@ -769,6 +771,7 @@ export class KLine {
                 view: this.view,
                 prices: { low: this.low.value, high: this.high.value },
                 volumeMax: Math.max(this.volume.value, 1),
+                market: this.data.market,
                 cursor: this.cursor,
                 timeframe: this.data.timeframe,
                 theme: this.theme,

@@ -6,10 +6,10 @@ import LiveQuote from '../../components/LiveQuote';
 import OrderForm from '../../components/OrderForm';
 import StockChart from '../../components/StockChart';
 import WatchButton from '../../components/WatchButton';
-import { fieldPrice, formatPrice, formatWhole } from '../../format';
+import { fieldPrice, formatPrice, volumes } from '../../format';
 import AppLayout from '../../layouts/AppLayout';
 import { marketMayBeOpen } from '../../market';
-import type { DailyPrice, Day, Intraday, Quote, Stock } from '../../types/models';
+import type { DailyPrice, Day, Intraday, Market, Quote, Stock } from '../../types/models';
 
 interface Props {
     stock: Stock;
@@ -31,24 +31,30 @@ const clock = new Intl.DateTimeFormat('zh-TW', {
     hourCycle: 'h23',
 });
 
+const kinds = {
+    tw: { common: '上市股票', etf: 'ETF' },
+    us: { common: '美股', etf: '美股 ETF' },
+};
+
 export default function Show({ stock, prices, watched, cash, sellable, quote, history, intraday }: Props) {
     const { live } = usePage().props;
     const current = quote?.last_price ?? prices[0]?.close;
     const [price, setPrice] = useState(current ? fieldPrice(current) : '');
 
-    usePoll(5000, { only: ['quote'], onBefore: marketMayBeOpen }, { autoStart: live });
+    usePoll(5000, { only: ['quote'], onBefore: marketMayBeOpen }, { autoStart: live && stock.market === 'tw' });
 
     return (
         <AppLayout
-            back={{ href: '/stocks', label: '股票' }}
+            back={{ href: stock.market === 'us' ? '/stocks?market=us' : '/stocks', label: '股票' }}
             title={stock.name}
             accessory={<WatchButton stock={stock} watched={watched} />}
-            subtitle={`${stock.code}・${stock.kind === 'etf' ? 'ETF' : '上市股票'}`}
+            subtitle={`${stock.code}・${kinds[stock.market][stock.kind]}`}
+            market={stock.market}
         >
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
                 <div className="flex min-w-0 flex-col gap-6">
                     <StockChart stock={stock} prices={prices} history={history} intraday={intraday} quote={quote}>
-                        <PriceSummary quote={quote} latest={prices[0]} />
+                        <PriceSummary quote={quote} latest={prices[0]} market={stock.market} />
                     </StockChart>
                     {quote && <LiveQuote quote={quote} onPickPrice={(picked) => setPrice(fieldPrice(picked))} />}
                 </div>
@@ -61,11 +67,13 @@ export default function Show({ stock, prices, watched, cash, sellable, quote, hi
 }
 
 /** The price now: the live trade, or else the last close. */
-function PriceSummary({ quote, latest }: { quote: Quote | null; latest?: DailyPrice }) {
+function PriceSummary({ quote, latest, market }: { quote: Quote | null; latest?: DailyPrice; market: Market }) {
+    const volume = volumes[market];
+
     if (quote) {
         const traded = quote.last_price !== null;
         const price = quote.last_price ?? quote.reference_price;
-        const volume = formatWhole(Math.floor((quote.total?.trade_volume ?? 0) / 1000));
+        const tradedVolume = `${volume.format(quote.total?.trade_volume ?? 0)} ${volume.unit}`;
         const when = quote.is_close
             ? `${quote.date} 收盤`
             : quote.last_updated
@@ -77,7 +85,7 @@ function PriceSummary({ quote, latest }: { quote: Quote | null; latest?: DailyPr
                 price={price}
                 change={traded ? Number(quote.change ?? 0) : 0}
                 percent={traded ? Number(quote.change_percent ?? 0) : 0}
-                note={traded ? `${when}・成交 ${volume} 張` : '今天還沒成交，這是參考價'}
+                note={traded ? `${when}・成交 ${tradedVolume}` : '今天還沒成交，這是參考價'}
             />
         );
     }
@@ -93,7 +101,7 @@ function PriceSummary({ quote, latest }: { quote: Quote | null; latest?: DailyPr
             price={latest.close}
             change={change}
             percent={(change / (Number(latest.close) - change)) * 100}
-            note={`${latest.date} 收盤・成交 ${formatWhole(Math.floor(latest.volume / 1000))} 張`}
+            note={`${latest.date} ${market === 'us' ? '美東時間收盤' : '收盤'}・成交 ${volume.format(latest.volume)} ${volume.unit}`}
         />
     );
 }

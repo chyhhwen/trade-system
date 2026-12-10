@@ -16,9 +16,11 @@ struct Preview {
 }
 
 pub async fn store(user: Authenticated<User>, Valid(form): Valid<NewOrder>) -> laravel::Result<Redirect> {
+    let stock = form.stock().await?;
+
     let preview = Preview {
-        charges: form.check(&user).await?,
-        trade_date: Order::next_trade_date()?,
+        charges: form.check(&user, &stock).await?,
+        trade_date: Order::next_trade_date(stock.market)?,
         order: form,
     };
 

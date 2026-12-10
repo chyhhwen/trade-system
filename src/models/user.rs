@@ -1,9 +1,9 @@
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
-use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory, model, update};
 use laravel::time::Timestamp;
 
-use crate::models::{Holding, Order, Side, Stock};
+use crate::models::{Holding, Market, Order, Side, Stock};
 
 #[model]
 #[derive(Authenticatable)]
@@ -18,6 +18,9 @@ pub struct User {
     pub remember_token: Option<RememberToken>,
     #[default]
     pub cash: i64,
+    /// Cash for US stocks, in cents.
+    #[default]
+    pub usd_cash: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -30,8 +33,24 @@ pub struct User {
 }
 
 impl User {
-    /// The virtual cash every account opens with, as the `cash` column's default gives it.
-    pub const STARTING_CASH: i64 = 1_000_000;
+    /// The cash the user has for `market`'s stocks, in its money.
+    pub fn cash_for(&self, market: Market) -> i64 {
+        match market {
+            Market::Tw => self.cash,
+            Market::Us => self.usd_cash,
+        }
+    }
+
+    /// Adds `amount` of `market`'s money to the user's cash, or takes it away when it's negative. Call it while holding
+    /// [`User::lock`].
+    pub async fn add_cash(&mut self, market: Market, amount: i64) -> laravel::Result<()> {
+        let user = self;
+
+        match market {
+            Market::Tw => update!(user { cash += amount }).await,
+            Market::Us => update!(user { usd_cash += amount }).await,
+        }
+    }
 
     /// Loads a user and holds their row until the transaction ends. Everything that changes an account's cash, orders,
     /// or holdings takes this lock first, so two changes can't spend the same cash or shares.

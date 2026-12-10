@@ -4,7 +4,8 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::actions::quotes::{self, Day, Intraday, Quote};
-use crate::models::{DailyPrice, Stock, User};
+use crate::actions::{prices, us_prices};
+use crate::models::{DailyPrice, Market, Stock, User};
 
 pub mod watch;
 
@@ -16,20 +17,33 @@ pub struct StockFilters {
     q: String,
     #[default]
     watched: bool,
+    #[default]
+    market: Market,
 }
 
-pub async fn index(user: Authenticated<User>, Query(filters): Query<StockFilters>) -> laravel::Result<Page> {
-    let watched = user.watched_stocks().query().pluck(Stock::id).await?;
-    let latest_date = DailyPrice::query().select_column(DailyPrice::date.max());
+pub async fn index(user: Authenticated<User>, Query(mut filters): Query<StockFilters>) -> laravel::Result<Page> {
+    if !us_prices::enabled() {
+        filters.market = Market::Tw;
+    }
 
-    let stocks = Stock::query()
-        .left_join(
-            "daily_prices",
-            DailyPrice::stock_id.eq(Stock::id) & DailyPrice::date.eq(latest_date),
-        )
+    let watched = user.watched_stocks().query().pluck(Stock::id).await?;
+
+    let mut stocks = Stock::query()
+        .filter(Stock::market.eq(filters.market))
         .filter(Stock::code.starts_with(&filters.q) | Stock::name.contains(&filters.q))
-        .filter(filters.watched.then(|| Stock::id.is_in(&watched)))
-        .order_by(DailyPrice::volume.desc())
+        .filter(filters.watched.then(|| Stock::id.is_in(&watched)));
+
+    // The most traded on the latest day come first.
+    if let Some(latest_date) = prices::latest_date(filters.market).await? {
+        stocks = stocks
+            .left_join(
+                "daily_prices",
+                DailyPrice::stock_id.eq(Stock::id) & DailyPrice::date.eq(latest_date),
+            )
+            .order_by(DailyPrice::volume.desc());
+    }
+
+    let stocks = stocks
         .order_by(Stock::code)
         .with(Stock::latest_price)
         .paginate(50)
@@ -57,8 +71,15 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
 
     head::merge(Head::new().title(format!("{} {}", stock.code, stock.name)));
 
-    let code = stock.code.clone();
-    let history_code = stock.code.clone();
+    // The live data and the longer history are only for their keys' owner to see.
+    let is_live = stock.market == Market::Tw && quotes::enabled();
+    let has_history = match stock.market {
+        Market::Tw => quotes::enabled(),
+        Market::Us => us_prices::enabled(),
+    };
+
+    let quoted = stock.clone();
+    let charted = stock.clone();
     let intraday_code = stock.code.clone();
 
     Ok(inertia::render(
@@ -66,12 +87,13 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
         props! {
             prices,
             watched,
-            cash => user.cash,
+            cash => user.cash_for(stock.market),
             sellable => user.sellable(&stock).await?,
-            quote => inertia::lazy(async move || live_quote(&code).await),
-            // 富果's history reaches back further than the imported prices, but only its key's owner may see it.
-            if quotes::enabled() {
-                history => inertia::defer(async move || live_history(&history_code).await),
+            quote => inertia::lazy(async move || live_quote(&quoted).await),
+            if has_history {
+                history => inertia::defer(async move || history(&charted).await),
+            }
+            if is_live {
                 intraday => inertia::optional(async move || live_intraday(&intraday_code).await),
             }
             stock,
@@ -79,25 +101,28 @@ pub async fn show(user: Authenticated<User>, stock: Stock) -> laravel::Result<Pa
     ))
 }
 
-/// The board market's live quote, or `None` when live quotes are off or can't be fetched.
-async fn live_quote(code: &str) -> Option<Quote> {
-    if !quotes::enabled() {
+/// The board market's live quote, or `None` when live quotes are off, the stock isn't Taiwanese, or the quote can't
+/// be fetched.
+async fn live_quote(stock: &Stock) -> Option<Quote> {
+    if stock.market != Market::Tw || !quotes::enabled() {
         return None;
     }
 
-    quotes::quote(code, false)
+    quotes::quote(&stock.code, false)
         .await
-        .inspect_err(|error| tracing::warn!(%error, code, "The live quote couldn't be fetched"))
+        .inspect_err(|error| tracing::warn!(%error, code = stock.code, "The live quote couldn't be fetched"))
         .ok()
 }
 
 /// The year's days up to today, or `None` when they can't be fetched and the chart falls back to the imported prices.
-async fn live_history(code: &str) -> laravel::Result<Option<Vec<Day>>> {
-    let today = laravel::now().in_tz("Asia/Taipei")?.date();
+async fn history(stock: &Stock) -> laravel::Result<Option<Vec<Day>>> {
+    if stock.market == Market::Us {
+        return us_prices::history(&stock.code).await;
+    }
 
-    Ok(quotes::history(code, today)
+    Ok(quotes::history(&stock.code, Market::Tw.today()?)
         .await
-        .inspect_err(|error| tracing::warn!(%error, code, "The price history couldn't be fetched"))
+        .inspect_err(|error| tracing::warn!(%error, code = stock.code, "The price history couldn't be fetched"))
         .ok())
 }
 

@@ -2,7 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::actions::quotes;
+use crate::actions::{quotes, us_prices};
 use crate::models::User;
 
 pub struct HandleInertiaRequests;
@@ -18,6 +18,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 "user": user.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
             }),
             live => quotes::enabled(),
+            usMarket => us_prices::enabled(),
         })
     }
 

@@ -10,12 +10,11 @@ use laravel::time::civil::{Date, Time, time};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::quotes::{self, Candle, Quote};
-use crate::models::{DailyPrice, Stock, StockKind, User};
+use crate::models::{DailyPrice, Market, Stock, StockKind, User};
 
-const MARKET_OPENS_AT: Time = time(9, 0, 0, 0);
-/// From 13:25 the exchange collects orders for the closing auction at 13:30 instead of matching them as they come.
+/// From 13:25 the Taiwan Stock Exchange collects orders for the closing auction at 13:30 instead of matching them as
+/// they come.
 const CLOSING_AUCTION_AT: Time = time(13, 25, 0, 0);
-const MARKET_CLOSES_AT: Time = time(13, 30, 0, 0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -67,14 +66,15 @@ impl Order {
         Order::status.eq(OrderStatus::Pending)
     }
 
-    /// The date of the next session that still takes orders: one that hasn't opened, or with live quotes one that
-    /// hasn't closed. Holidays aren't known here, so an order for one settles with the first prices that come after it.
-    pub fn next_trade_date() -> laravel::Result<Date> {
-        let now = laravel::now().in_tz("Asia/Taipei")?;
-        let cutoff = if quotes::enabled() {
-            MARKET_CLOSES_AT
+    /// The date of `market`'s next session that still takes orders: one that hasn't opened, or with live quotes in
+    /// Taiwan one that hasn't closed. Holidays aren't known here, so an order for one settles with the first prices
+    /// that come after it.
+    pub fn next_trade_date(market: Market) -> laravel::Result<Date> {
+        let now = laravel::now().in_tz(market.timezone())?;
+        let cutoff = if market == Market::Tw && quotes::enabled() {
+            market.closes_at()
         } else {
-            MARKET_OPENS_AT
+            market.opens_at()
         };
         let mut date = now.date();
 
@@ -89,41 +89,42 @@ impl Order {
         Ok(date)
     }
 
-    /// Whether the market is matching orders as they come, so a live quote can fill a new order at once.
+    /// Whether the Taiwan Stock Exchange is matching orders as they come, so a live quote can fill a new order at once.
     pub fn market_is_matching() -> laravel::Result<bool> {
-        let now = laravel::now().in_tz("Asia/Taipei")?;
+        let now = laravel::now().in_tz(Market::Tw.timezone())?;
 
-        Ok(!now.date().is_weekend() && (MARKET_OPENS_AT..CLOSING_AUCTION_AT).contains(&now.time()))
+        Ok(!now.date().is_weekend() && (Market::Tw.opens_at()..CLOSING_AUCTION_AT).contains(&now.time()))
     }
 
-    /// Orders under 1,000 shares trade in the odd-lot market, which has its own prices.
+    /// Orders under 1,000 shares trade in Taiwan's odd-lot market, which has its own prices.
     pub fn is_odd_lot(&self) -> bool {
         self.quantity < 1_000
     }
 
-    /// Whether this order's session has opened.
-    pub fn session_has_opened(&self) -> laravel::Result<bool> {
-        Ok(laravel::now().timestamp() >= taipei(self.trade_date, MARKET_OPENS_AT)?)
+    /// Whether this order's session on `market` has opened.
+    pub fn session_has_opened(&self, market: Market) -> laravel::Result<bool> {
+        Ok(laravel::now().timestamp() >= market.session(self.trade_date)?.start)
     }
 
-    /// Whether this order was placed while `date`'s session was trading, so the opening price came before it.
-    pub fn placed_during(&self, date: Date) -> laravel::Result<bool> {
-        let session = taipei(date, MARKET_OPENS_AT)?..taipei(date, MARKET_CLOSES_AT)?;
-
-        Ok(session.contains(&self.created_at))
+    /// Whether this order was placed while `date`'s session on `market` was trading, so the opening price came before
+    /// it.
+    pub fn placed_during(&self, market: Market, date: Date) -> laravel::Result<bool> {
+        Ok(market.session(date)?.contains(&self.created_at))
     }
 
-    /// The price this order gets on `day`, or `None` if it doesn't fill.
-    pub fn fill_price(&self, day: &DailyPrice) -> Option<Decimal> {
+    /// The price this order gets on `day`, or `None` if it doesn't fill. Only Taiwan has price limits to lock a stock.
+    pub fn fill_price(&self, day: &DailyPrice, market: Market) -> Option<Decimal> {
         if self.quantity > day.volume {
             return None;
         }
 
+        let has_limits = market == Market::Tw;
+
         match self.side {
-            Side::Buy if day.is_locked_up() => None,
+            Side::Buy if has_limits && day.is_locked_up() => None,
             Side::Buy if day.open <= self.price => Some(day.open.clone()),
             Side::Buy if day.low <= self.price => Some(self.price.clone()),
-            Side::Sell if day.is_locked_down() => None,
+            Side::Sell if has_limits && day.is_locked_down() => None,
             Side::Sell if day.open >= self.price => Some(day.open.clone()),
             Side::Sell if day.high >= self.price => Some(self.price.clone()),
             _ => None,
@@ -132,15 +133,17 @@ impl Order {
 
     /// The price this order gets on `day` when it was placed during the session, or `None` if it doesn't fill. The
     /// day's open, high, and low may all have come before the order, so only the closing auction can fill it.
-    pub fn closing_fill_price(&self, day: &DailyPrice) -> Option<Decimal> {
+    pub fn closing_fill_price(&self, day: &DailyPrice, market: Market) -> Option<Decimal> {
         if self.quantity > day.volume {
             return None;
         }
 
+        let has_limits = market == Market::Tw;
+
         match self.side {
-            Side::Buy if day.is_locked_up() => None,
+            Side::Buy if has_limits && day.is_locked_up() => None,
             Side::Buy if day.close <= self.price => Some(day.close.clone()),
-            Side::Sell if day.is_locked_down() => None,
+            Side::Sell if has_limits && day.is_locked_down() => None,
             Side::Sell if day.close >= self.price => Some(day.close.clone()),
             _ => None,
         }
@@ -213,11 +216,7 @@ impl Order {
     }
 }
 
-fn taipei(date: Date, time: Time) -> laravel::Result<Timestamp> {
-    Ok(date.to_datetime(time).in_tz("Asia/Taipei")?.timestamp())
-}
-
-/// A trade's value, brokerage fee, and tax in whole NT dollars.
+/// A trade's value, brokerage fee, and tax in its market's money, as [`Stock::charges`] works them out.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Charges {
     pub amount: i64,
@@ -226,10 +225,9 @@ pub struct Charges {
 }
 
 impl Charges {
-    pub fn new(side: Side, kind: StockKind, price: &Decimal, quantity: i64) -> Self {
-        let amount = (price * Decimal::from(quantity))
-            .to_i64()
-            .expect("an order's value fits in an i64");
+    /// A Taiwanese broker's 0.1425% fee and, on a sale, the securities transaction tax, in whole NT dollars.
+    pub fn taiwan(side: Side, kind: StockKind, price: &Decimal, quantity: i64) -> Self {
+        let amount = Market::Tw.value(price, quantity);
         let minimum_fee = if quantity < 1_000 { 1 } else { 20 };
 
         Self {
@@ -239,6 +237,15 @@ impl Charges {
                 Side::Buy => 0,
                 Side::Sell => amount * kind.tax_per_mille() / 1_000,
             },
+        }
+    }
+
+    /// A US trade in cents, commission-free as at US online brokers. The US has no transaction tax.
+    pub fn us(price: &Decimal, quantity: i64) -> Self {
+        Self {
+            amount: Market::Us.value(price, quantity),
+            fee: 0,
+            tax: 0,
         }
     }
 
