@@ -152,6 +152,27 @@ npm run dev
 
 如果有安裝 [Laravel CLI](https://laravel.com/rust/docs/installation#installing-the-laravel-cli)，可以用 `laravel dev` 代替 `npm run dev`，用 `laravel migrate` 代替 `cargo run -- migrate`，其他指令也一樣。
 
+## 公開網站
+
+網站只聽 `127.0.0.1`，要讓別人用的話，前面要有一個處理 HTTPS 的代理或通道，例如 Caddy、nginx 或 Cloudflare Tunnel，把連線轉給 `127.0.0.1:8000`。建置和執行的方式見 [Laravel Rust 的部署文件](https://laravel.com/rust/docs/deployment)，`.env` 要改這幾項，富果和 Massive 的金鑰也要清空：
+
+```ini
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://你的網址
+```
+
+- 代理要告訴網站使用者連的是 HTTPS。少了這個，網站會轉址到 `http://` 而被瀏覽器擋掉：登入、登出後畫面不動，重新整理才會跳。Caddy 和 Cloudflare 會自動處理，nginx 要自己設定：
+
+  ```nginx
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  ```
+
+- 網站預設只相信同一台機器上的代理。代理在別台機器或別的容器時，把它的位址填進 `.env`，例如 `TRUSTED_PROXIES=172.18.0.0/16`，多個用逗號分開。查不到位址時可以填 `*`，代價是使用者可能偽造自己的 IP，繞過登入和註冊的次數限制。
+- 不要只用 `http://` 公開。密碼會明文傳送，登出後按上一頁也還看得到剛才的頁面。
+
 ## 目錄
 - `src/routes/`：路由
 - `src/http/handlers/`：處理請求（相當於 PHP 版的 Controller）

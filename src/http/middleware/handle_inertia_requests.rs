@@ -1,3 +1,4 @@
+use laravel::http::{Next, middleware};
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
@@ -22,11 +23,20 @@ impl inertia::Middleware for HandleInertiaRequests {
         })
     }
 
-    fn configure(&self, config: inertia::Config) -> inertia::Config {
-        config.encrypt_history(true)
-    }
-
     fn error_page(&self) -> Option<&str> {
         Some("Error")
     }
+}
+
+/// Encrypts the pages Inertia keeps in the browser's history, so that going back after logging out doesn't show them.
+///
+/// Browsers only encrypt over HTTPS or on the visitor's own computer. Anywhere else Inertia would wait for it forever
+/// and never show the next page, so the history stays unencrypted there.
+#[middleware]
+pub async fn encrypt_history(request: Request, next: Next) -> laravel::Result<Response> {
+    let on_own_computer = matches!(request.host().as_str(), "localhost" | "127.0.0.1" | "[::1]");
+
+    inertia::encrypt_history(request.is_secure() || on_own_computer)?;
+
+    Ok(next.run(request).await)
 }
