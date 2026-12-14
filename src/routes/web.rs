@@ -3,7 +3,7 @@ use laravel::head::Head;
 use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
-use crate::http::handlers::{dashboard, order_previews, orders, registrations, sessions, stocks, welcome};
+use crate::http::handlers::{dashboard, deposits, order_previews, orders, registrations, sessions, stocks, welcome};
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);
@@ -26,6 +26,9 @@ pub fn routes(route: &mut Router) {
         route
             .get("/dashboard", dashboard::show)
             .with_head(Head::new().title("資產"));
+        route
+            .post("/deposits", deposits::store)
+            .middleware(Throttle::per_minute(30).bucket("deposits"));
         route.post("/logout", sessions::destroy);
 
         route.get("/stocks", stocks::index).with_head(Head::new().title("股票"));

@@ -123,14 +123,17 @@ impl Market {
         Ok(date.to_datetime(time).in_tz(self.timezone())?.timestamp())
     }
 
-    /// What `quantity` shares at `price` are worth in the market's money, rounded down.
-    pub fn value(self, price: &Decimal, quantity: i64) -> i64 {
-        let units = match self {
+    /// What one dollar counts as in the market's money.
+    pub fn units(self) -> i64 {
+        match self {
             Self::Tw => 1,
             Self::Us => 100,
-        };
+        }
+    }
 
-        (price * Decimal::from(quantity) * Decimal::from(units))
+    /// What `quantity` shares at `price` are worth in the market's money, rounded down.
+    pub fn value(self, price: &Decimal, quantity: i64) -> i64 {
+        (price * Decimal::from(quantity) * Decimal::from(self.units()))
             .to_i64()
             .expect("a trade's value fits in an i64")
     }

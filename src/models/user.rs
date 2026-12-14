@@ -1,9 +1,10 @@
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::{BelongsToMany, Faker, HasMany, IntoCreate, create, factory, model, update};
+use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::models::{Holding, Market, Order, Side, Stock};
+use crate::models::{Deposit, Holding, Market, Order, Side, Stock};
 
 #[model]
 #[derive(Authenticatable)]
@@ -28,6 +29,8 @@ pub struct User {
     pub orders: HasMany<Order>,
     #[has_many]
     pub holdings: HasMany<Holding>,
+    #[has_many]
+    pub deposits: HasMany<Deposit>,
     #[belongs_to_many]
     pub watched_stocks: BelongsToMany<Stock>,
 }
@@ -60,6 +63,37 @@ impl User {
             .lock_for_update()
             .first_or_fail()
             .await
+    }
+
+    /// What the user's account in `market` is worth in its money: cash, what pending orders hold, and shares at the
+    /// latest close.
+    pub async fn total_assets(&self, market: Market) -> laravel::Result<i64> {
+        let reserved: Option<i64> = self
+            .orders()
+            .filter(Order::pending())
+            .has_where(Order::stock, Stock::market.eq(market))
+            .sum(Order::reserved)
+            .await?;
+
+        let holdings = self
+            .holdings()
+            .has_where(Holding::stock, Stock::market.eq(market))
+            .with(Holding::stock.with(Stock::latest_price))
+            .get()
+            .await?;
+
+        Ok(self.cash_for(market) + reserved.unwrap_or(0) + holdings.iter().map(Holding::value).sum::<i64>())
+    }
+
+    /// What the user has added to their account in `market` since it opened, in its money.
+    pub async fn deposited(&self, market: Market) -> laravel::Result<i64> {
+        let deposited: Option<i64> = self
+            .deposits()
+            .filter(Deposit::market.eq(market))
+            .sum(Deposit::amount)
+            .await?;
+
+        Ok(deposited.unwrap_or(0))
     }
 
     /// The shares of `stock` the user holds that no pending order is already selling.

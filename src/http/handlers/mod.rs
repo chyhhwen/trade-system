@@ -4,6 +4,7 @@ use crate::actions::us_prices;
 use crate::models::Market;
 
 pub mod dashboard;
+pub mod deposits;
 pub mod order_previews;
 pub mod orders;
 pub mod registrations;

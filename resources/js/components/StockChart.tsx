@@ -58,6 +58,7 @@ export default function StockChart({ stock, prices, history, intraday, quote, ch
     const { usMarket } = usePage().props;
     // Only Taiwanese stocks have live quotes and minute candles.
     const live = usePage().props.live && stock.market === 'tw';
+    const fetchesHistory = stock.market === 'us' ? usMarket : live;
     const [selected, setSelected] = useState<Timeframe>('D');
     // The chart keeps the last bars it could draw, dimmed, while the minutes load.
     const [ready, setReady] = useState<Timeframe>('D');
@@ -150,7 +151,11 @@ export default function StockChart({ stock, prices, history, intraday, quote, ch
 
             {bars.length === 0 ? (
                 <p className="flex h-40 items-center justify-center rounded-xl bg-surface-2 px-6 text-center text-[0.9375rem] text-secondary">
-                    {isMinutes(shown) ? '這段時間還沒有分 K。' : '還沒有成交價，畫不出 K 線。'}
+                    {isMinutes(shown)
+                        ? '這段時間還沒有分 K。'
+                        : fetchesHistory && history === undefined
+                          ? '正在載入 K 線…'
+                          : '還沒有成交價，畫不出 K 線。'}
                 </p>
             ) : mode === 'table' ? (
                 <BarTable bars={bars} timeframe={shown} market={stock.market} />
@@ -226,7 +231,9 @@ function sourceOf(
     }
 
     if (history === null) {
-        return `富果的歷史股價暫時拿不到，先畫匯入的 ${formatWhole(days)} 個交易日。`;
+        return days === 0
+            ? '富果的歷史股價暫時拿不到，稍後重新整理再試。'
+            : `富果的歷史股價暫時拿不到，先畫匯入的 ${formatWhole(days)} 個交易日。`;
     }
 
     return '日 K 來自富果行情 API，盤中跟著即時報價更新。';
@@ -242,7 +249,9 @@ function usSourceOf(usMarket: boolean, history: Day[] | null | undefined, days: 
     }
 
     if (history === null) {
-        return `Massive 免費方案每分鐘只能查 5 次，歷史股價暫時拿不到，先畫匯入的 ${formatWhole(days)} 個交易日，稍後重新整理再試。`;
+        return days === 0
+            ? 'Massive 免費方案每分鐘只能查 5 次，歷史股價暫時拿不到，稍後重新整理再試。'
+            : `Massive 免費方案每分鐘只能查 5 次，歷史股價暫時拿不到，先畫匯入的 ${formatWhole(days)} 個交易日，稍後重新整理再試。`;
     }
 
     return '日 K 來自 Massive，每天美股收盤後更新，分割前的價格已經換算成分割後的。';

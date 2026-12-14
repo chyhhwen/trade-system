@@ -47,6 +47,7 @@ pub async fn show(
         .get()
         .await?;
 
+    let deposited = user.deposited(market).await?;
     let cash = user.cash_for(market);
     let reserved: i64 = orders.iter().map(|order| order.reserved).sum();
     let value: i64 = holdings.iter().map(|position| position.value).sum();
@@ -58,7 +59,8 @@ pub async fn show(
             cash,
             reserved,
             value,
-            profit => cash + reserved + value - market.starting_cash(),
+            deposited,
+            profit => cash + reserved + value - market.starting_cash() - deposited,
             holdings,
             orders,
             tradeDate => Order::next_trade_date(market)?,
